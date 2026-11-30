@@ -24,7 +24,10 @@ export function getGemini(): GoogleGenAI {
  */
 export function toErrorResponse(err: unknown): Response {
   // Таймаут / скасування запиту (AbortSignal)
-  if (err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError")) {
+  if (
+    err instanceof Error &&
+    (err.name === "AbortError" || err.name === "TimeoutError")
+  ) {
     return Response.json({ error: "Model request timed out" }, { status: 504 });
   }
 
@@ -33,15 +36,24 @@ export function toErrorResponse(err: unknown): Response {
 
     // Особливість Gemini: невалідний ключ приходить як 400 (а не 401) з reason API_KEY_INVALID
     if (err.message.includes("API_KEY_INVALID")) {
-      return Response.json({ error: "AI service misconfigured" }, { status: 500 });
+      return Response.json(
+        { error: "AI service misconfigured" },
+        { status: 500 },
+      );
     }
 
     switch (err.status) {
       case 400: // некоректний запит (напр. завеликий контекст, поганий параметр)
-        return Response.json({ error: "Bad request to model" }, { status: 400 });
+        return Response.json(
+          { error: "Bad request to model" },
+          { status: 400 },
+        );
       case 401:
       case 403: // проблема з ключем — це наша конфігурація, а не вина користувача
-        return Response.json({ error: "AI service misconfigured" }, { status: 500 });
+        return Response.json(
+          { error: "AI service misconfigured" },
+          { status: 500 },
+        );
       case 404: // неіснуюча модель
         return Response.json({ error: "Model not found" }, { status: 500 });
       case 429: // rate limit / квота
@@ -50,7 +62,10 @@ export function toErrorResponse(err: unknown): Response {
           { status: 429, headers: { "Retry-After": "10" } },
         );
       default: // 500/503 від Google — тимчасова недоступність upstream
-        return Response.json({ error: "AI service unavailable" }, { status: 502 });
+        return Response.json(
+          { error: "AI service unavailable" },
+          { status: 502 },
+        );
     }
   }
 

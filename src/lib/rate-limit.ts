@@ -5,8 +5,12 @@
 // обнуляються. У продакшні той самий інтерфейс реалізують на Redis (напр. Upstash):
 // INCR + EXPIRE для вікна, INCRBY для токенів.
 
-export const REQUESTS_PER_MINUTE = Number(process.env.RATE_LIMIT_PER_MINUTE ?? 10);
-export const DAILY_TOKEN_BUDGET = Number(process.env.DAILY_TOKEN_BUDGET ?? 50_000);
+export const REQUESTS_PER_MINUTE = Number(
+  process.env.RATE_LIMIT_PER_MINUTE ?? 10,
+);
+export const DAILY_TOKEN_BUDGET = Number(
+  process.env.DAILY_TOKEN_BUDGET ?? 50_000,
+);
 
 type Counter = { value: number; resetAt: number };
 
@@ -15,7 +19,12 @@ const g = globalThis as unknown as { rateLimitStore?: Map<string, Counter> };
 const store = (g.rateLimitStore ??= new Map());
 
 /** Лічильник із фіксованим вікном: повертає поточне значення після додавання `by`. */
-function bump(key: string, by: number, windowEndsAt: number, now: number): Counter {
+function bump(
+  key: string,
+  by: number,
+  windowEndsAt: number,
+  now: number,
+): Counter {
   let c = store.get(key);
   if (!c || c.resetAt <= now) {
     c = { value: 0, resetAt: windowEndsAt };
@@ -46,12 +55,20 @@ export function checkLimits(clientId: string, now = Date.now()): LimitResult {
 
   const minute = bump(`rpm:${clientId}`, 1, now + 60_000, now);
   if (minute.value > REQUESTS_PER_MINUTE) {
-    return { ok: false, reason: "rate", retryAfterSec: Math.ceil((minute.resetAt - now) / 1000) };
+    return {
+      ok: false,
+      reason: "rate",
+      retryAfterSec: Math.ceil((minute.resetAt - now) / 1000),
+    };
   }
 
   const tokens = bump(`tok:${clientId}`, 0, nextUtcMidnight(now), now);
   if (tokens.value >= DAILY_TOKEN_BUDGET) {
-    return { ok: false, reason: "budget", retryAfterSec: Math.ceil((tokens.resetAt - now) / 1000) };
+    return {
+      ok: false,
+      reason: "budget",
+      retryAfterSec: Math.ceil((tokens.resetAt - now) / 1000),
+    };
   }
 
   return { ok: true, remaining: REQUESTS_PER_MINUTE - minute.value };
@@ -63,7 +80,11 @@ export function checkLimits(clientId: string, now = Date.now()): LimitResult {
  * Бюджет перевіряється до запиту, а списується після, тож один запит може трохи
  * перевищити ліміт — це свідомий компроміс: точну вартість наперед не знаємо.
  */
-export function recordTokens(clientId: string, tokens: number, now = Date.now()) {
+export function recordTokens(
+  clientId: string,
+  tokens: number,
+  now = Date.now(),
+) {
   if (tokens > 0) bump(`tok:${clientId}`, tokens, nextUtcMidnight(now), now);
 }
 
@@ -73,6 +94,9 @@ export function recordTokens(clientId: string, tokens: number, now = Date.now())
  * (Vercel, Nginx), який його перезаписує. Коли з'явиться логін — тут має бути userId.
  */
 export function getClientId(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  const forwarded = request.headers
+    .get("x-forwarded-for")
+    ?.split(",")[0]
+    ?.trim();
   return forwarded || request.headers.get("x-real-ip") || "local";
 }
