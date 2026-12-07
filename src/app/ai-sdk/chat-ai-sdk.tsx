@@ -3,18 +3,29 @@
 // Тема 3: той самий чат, але на useChat з @ai-sdk/react.
 // Порівняйте з src/app/chat.tsx: там ми самі тримали messages/pending/abortRef,
 // читали SSE і склеювали дельти. Тут це все всередині useChat.
+//
+// Тема 4: той самий компонент обслуговує і /tools — відрізняються лише `api` і заголовок.
+// Bubble тепер рендерить усі parts по порядку: текст і картки викликів інструментів.
 import { useChat } from "@ai-sdk/react";
 import Link from "next/link";
-import { APICallError, DefaultChatTransport } from "ai";
+import { APICallError, DefaultChatTransport, getToolName, isToolUIPart } from "ai";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 // `import type` — лише типи, серверний модуль (з ключем) у бандл не потрапляє.
-import type { AppUIMessage } from "@/lib/ai-sdk";
+// ToolsUIMessage ⊇ AppUIMessage: ті самі metadata + типізовані tool-частини.
+import type { ToolsUIMessage } from "@/lib/tools";
 
 const MAX_MESSAGE_CHARS = 4_000; // має збігатися з src/lib/chat.ts
 
 type ServerError = { error?: string; reason?: string; retryAfterSec?: number };
 
-export default function ChatAiSdk() {
+type Props = {
+  api: string;
+  title: string;
+  subtitle: string;
+  emptyHint?: string;
+};
+
+export default function ChatAiSdk({ api, title, subtitle, emptyHint }: Props) {
   const [input, setInput] = useState("");
   const [retryUntil, setRetryUntil] = useState<number | null>(null);
   const [now, setNow] = useState(0);
@@ -24,8 +35,8 @@ export default function ChatAiSdk() {
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const { messages, sendMessage, status, stop, regenerate, error, clearError, setMessages } =
-    useChat<AppUIMessage>({
-      transport: new DefaultChatTransport({ api: "/api/chat/ai-sdk" }),
+    useChat<ToolsUIMessage>({
+      transport: new DefaultChatTransport({ api }),
       // Не перемальовувати на кожен чанк — раз на 50 мс досить для очей.
       throttle: 50,
       onFinish({ message, isAbort, isError }) {
@@ -35,6 +46,9 @@ export default function ChatAiSdk() {
           setNotice("Відповідь перервано: модель надто довго мовчала (таймаут).");
         else if (!isError && message.metadata?.finishReason === "length")
           setNotice("Відповідь обрізана: досягнуто maxOutputTokens.");
+        else if (!isError && message.metadata?.finishReason === "tool-calls")
+          // Тема 4: останній крок закінчився викликом tool, а stopWhen не дав зробити наступний.
+          setNotice("Модель зупинено лімітом кроків (stopWhen) до фінальної відповіді.");
         stoppedByUser.current = false;
       },
       onError(e) {
@@ -48,7 +62,8 @@ export default function ChatAiSdk() {
     });
 
   const pending = status === "submitted" || status === "streaming";
-  const lastMeta = messages.findLast((m) => m.role === "assistant")?.metadata;
+  const lastAssistant = messages.findLast((m) => m.role === "assistant");
+  const lastMeta = lastAssistant?.metadata;
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -101,8 +116,8 @@ export default function ChatAiSdk() {
       <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
         <header className="flex items-center justify-between border-b border-zinc-200 px-5 py-3 dark:border-zinc-800">
           <div>
-            <h1 className="text-base font-semibold">Gemini Chat · AI SDK</h1>
-            <p className="text-xs text-zinc-500">Тема 3 · streamText + useChat</p>
+            <h1 className="text-base font-semibold">{title}</h1>
+            <p className="text-xs text-zinc-500">{subtitle}</p>
           </div>
           <div className="flex items-center gap-2">
             <Link
@@ -124,7 +139,7 @@ export default function ChatAiSdk() {
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-6">
           {messages.length === 0 && (
             <p className="mx-auto mt-16 max-w-sm text-center text-sm text-zinc-500">
-              Напишіть щось, щоб почати.
+              {emptyHint ?? "Напишіть щось, щоб почати."}
             </p>
           )}
 
@@ -206,6 +221,15 @@ export default function ChatAiSdk() {
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
             <Row label="status">{status}</Row>
             <Row label="messages">{messages.length}</Row>
+            {lastAssistant && (
+              <>
+                {/* Тема 4: кожен крок = окремий виклик моделі, позначений part step-start */}
+                <Row label="Кроків">{lastAssistant.parts.filter((p) => p.type === "step-start").length}</Row>
+                <Row label="Tool calls">
+                  {lastAssistant.parts.filter(isToolUIPart).map(getToolName).join(", ") || "—"}
+                </Row>
+              </>
+            )}
             {lastMeta && (
               <>
                 <Row label="Модель">{lastMeta.model ?? "—"}</Row>
@@ -274,23 +298,69 @@ function describeError(e: Error): string {
   }
 }
 
-function Bubble({ message }: { message: AppUIMessage }) {
+function Bubble({ message }: { message: ToolsUIMessage }) {
   const isUser = message.role === "user";
-  // Відповідь — це масив parts; показуємо лише текстові.
-  const text = message.parts.map((p) => (p.type === "text" ? p.text : "")).join("");
-  if (!text) return null;
+  // Відповідь — це масив parts у порядку появи: step-start, tool-*, text, step-start, text...
+  const blocks = message.parts.flatMap((part, i) => {
+    if (part.type === "text") return part.text ? [<Text key={i} text={part.text} isUser={isUser} />] : [];
+    // isToolUIPart звужує тип до `tool-${name}` (getCurrentTime | calculate | getWeather).
+    if (isToolUIPart(part)) return [<ToolCard key={part.toolCallId} part={part} />];
+    return []; // step-start, reasoning тощо — не показуємо
+  });
+  if (blocks.length === 0) return null;
   return (
-    <div className={`flex ${isUser ? "justify-end" : "justify-start"}`}>
-      <div
-        className={`max-w-[80%] whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
-          isUser
-            ? "rounded-br-md bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-            : "rounded-bl-md bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-        }`}
-      >
-        {text}
-      </div>
+    <div className={`flex flex-col gap-2 ${isUser ? "items-end" : "items-start"}`}>{blocks}</div>
+  );
+}
+
+function Text({ text, isUser }: { text: string; isUser: boolean }) {
+  return (
+    <div
+      className={`max-w-[80%] whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
+        isUser
+          ? "rounded-br-md bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+          : "rounded-bl-md bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+      }`}
+    >
+      {text}
     </div>
+  );
+}
+
+type ToolPart = Extract<ToolsUIMessage["parts"][number], { toolCallId: string }>;
+
+/** Життєвий цикл tool-частини: input-streaming → input-available → output-available | output-error. */
+function ToolCard({ part }: { part: ToolPart }) {
+  const name = getToolName(part);
+  const label: Record<ToolPart["state"], string> = {
+    "input-streaming": "модель пише аргументи…",
+    "input-available": "виконується…",
+    "approval-requested": "чекає підтвердження",
+    "approval-responded": "підтвердження отримано",
+    "output-available": "готово",
+    "output-error": "помилка",
+    "output-denied": "відхилено",
+  };
+  const isError = part.state === "output-error";
+  return (
+    <details
+      className={`w-full max-w-[80%] rounded-xl border px-3 py-2 text-xs ${
+        isError
+          ? "border-red-200 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+          : "border-sky-200 bg-sky-50 text-sky-900 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-200"
+      }`}
+    >
+      <summary className="cursor-pointer select-none font-mono">
+        🔧 {name}({part.input ? JSON.stringify(part.input) : ""}) — {label[part.state]}
+      </summary>
+      <pre className="mt-2 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-snug">
+        {part.state === "output-available"
+          ? JSON.stringify(part.output, null, 2)
+          : part.state === "output-error"
+            ? part.errorText
+            : JSON.stringify(part.input ?? null, null, 2)}
+      </pre>
+    </details>
   );
 }
 

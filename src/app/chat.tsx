@@ -278,6 +278,12 @@ export default function Chat() {
             >
               AI SDK →
             </Link>
+            <Link
+              href="/tools"
+              className="rounded-lg px-3 py-1.5 text-sm text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-900"
+            >
+              Tools →
+            </Link>
             <button
               onClick={reset}
               disabled={messages.length === 0}
