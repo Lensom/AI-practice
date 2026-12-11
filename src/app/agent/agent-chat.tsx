@@ -3,12 +3,26 @@
 // Тема 5: сторінка агента. Той самий useChat, що в Темах 3–4, але відповідь показана
 // як ТАЙМЛАЙН КРОКІВ: кожен step-start у parts = новий оберт циклу «модель → tool → результат».
 // Фінал — не текст, а tool-частина finalAnswer, яку малюємо окремою карткою.
-import { useChat } from "@ai-sdk/react";
+//
+// Тема 6 (UX): useUxChat (збереження, бейджі, ліміти, відгук, редагування), Markdown у finalAnswer,
+// «розумна» прокрутка, живий регіон. Для агента особливо важлива прозорість: таймлайн —
+// це і є «показати роботу», а confidence/unresolved калібрують довіру до відповіді.
 import Link from "next/link";
-import { APICallError, DefaultChatTransport, getToolName, isToolUIPart } from "ai";
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { APICallError, getToolName, isToolUIPart } from "ai";
+import { useState, type FormEvent, type KeyboardEvent } from "react";
 // Лише типи: серверний модуль агента (з ключем) у бандл не потрапляє.
 import type { AgentStepStat, AgentUIMessage, ForceReason } from "@/lib/agent";
+import { Markdown } from "@/components/ai/markdown";
+import {
+  AssistantActions,
+  EditableUserMessage,
+  LiveRegion,
+  NewContentButton,
+  RemainingBadge,
+  StateBadge,
+} from "@/components/ai/chat-ux";
+import { useStickToBottom } from "@/hooks/use-stick-to-bottom";
+import { textOf, useUxChat } from "@/hooks/use-ux-chat";
 
 const MAX_MESSAGE_CHARS = 4_000; // має збігатися з src/lib/chat.ts
 const MAX_STEPS = 6; // має збігатися з AGENT_MAX_STEPS у src/lib/agent-loop.ts
@@ -30,23 +44,25 @@ type AgentPart = AgentUIMessage["parts"][number];
 type ToolPart = Extract<AgentPart, { toolCallId: string }>;
 type FinalAnswerPart = Extract<AgentPart, { type: "tool-finalAnswer" }>;
 
+/** Текст для «Копіювати» і відгуку: відповідь агента — це finalAnswer, а не text-частини. */
+function agentText(message: AgentUIMessage): string {
+  const final = message.parts.findLast((p): p is FinalAnswerPart => p.type === "tool-finalAnswer");
+  const a = final?.input;
+  if (!a?.answer) return textOf(message);
+  const facts = (a.facts ?? []).map((f) => `- ${f?.label}: ${f?.value}`).join("\n");
+  return facts ? `${a.answer}\n\n${facts}` : a.answer;
+}
+
 export default function AgentChat() {
   const [input, setInput] = useState("");
-  const bottomRef = useRef<HTMLDivElement>(null);
 
-  const { messages, sendMessage, status, stop, error, clearError, setMessages } =
-    useChat<AgentUIMessage>({
-      transport: new DefaultChatTransport({ api: "/api/agent" }),
-      throttle: 50,
-    });
+  const chat = useUxChat<AgentUIMessage>({ api: "/api/agent", toText: agentText });
+  const { messages, sendMessage, status, stop, regenerate, error, clearError, setMessages } = chat;
+  const { scrollRef, onScroll, hasNew, scrollToBottom } = useStickToBottom(chat.version);
 
   const pending = status === "submitted" || status === "streaming";
   const lastAssistant = messages.findLast((m) => m.role === "assistant");
   const meta = lastAssistant?.metadata;
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, status]);
 
   const tooLong = input.length > MAX_MESSAGE_CHARS;
   const canSend = !pending && input.trim().length > 0 && !tooLong;
@@ -55,6 +71,7 @@ export default function AgentChat() {
     clearError();
     void sendMessage({ text });
     setInput("");
+    scrollToBottom(false);
   }
 
   function onSubmit(e?: FormEvent) {
@@ -69,18 +86,25 @@ export default function AgentChat() {
     }
   }
 
+  function retry(messageId?: string) {
+    clearError();
+    void regenerate(messageId ? { messageId } : undefined);
+  }
+
   const stats = meta?.stepStats ?? [];
   const usedTokens = stats.reduce((s, x) => s + x.tokens, 0);
 
   return (
     <div className="mx-auto flex h-dvh w-full max-w-6xl gap-6 p-4 sm:p-6">
+      <LiveRegion status={status} hasMessages={messages.length > 0} />
       <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
-        <header className="flex items-center justify-between border-b border-zinc-200 px-5 py-3 dark:border-zinc-800">
-          <div>
+        <header className="flex items-center justify-between gap-3 border-b border-zinc-200 px-5 py-3 dark:border-zinc-800">
+          <div className="min-w-0">
             <h1 className="text-base font-semibold">Gemini Agent</h1>
             <p className="text-xs text-zinc-500">Тема 5 · агентний цикл · ToolLoopAgent</p>
           </div>
           <div className="flex items-center gap-2">
+            <RemainingBadge remaining={chat.remaining} />
             <Link
               href="/tools"
               className="rounded-lg px-3 py-1.5 text-sm text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-900"
@@ -89,7 +113,7 @@ export default function AgentChat() {
             </Link>
             <button
               onClick={() => {
-                void stop();
+                void chat.stop();
                 setMessages([]);
                 clearError();
               }}
@@ -101,46 +125,83 @@ export default function AgentChat() {
           </div>
         </header>
 
-        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-6">
-          {messages.length === 0 && (
-            <div className="mx-auto mt-10 max-w-md space-y-2 text-sm">
-              <p className="mb-3 text-center text-zinc-500">
-                Дайте агенту задачу, що потребує кількох кроків:
-              </p>
-              {EXAMPLES.map((ex) => (
+        <div className="relative min-h-0 flex-1">
+          <div ref={scrollRef} onScroll={onScroll} className="h-full space-y-5 overflow-y-auto px-5 py-6">
+            {messages.length === 0 && (
+              <div className="mx-auto mt-10 max-w-md space-y-2 text-sm">
+                <p className="mb-3 text-center text-zinc-500">
+                  Дайте агенту задачу, що потребує кількох кроків:
+                </p>
+                {EXAMPLES.map((ex) => (
+                  <button
+                    key={ex}
+                    onClick={() => send(ex)}
+                    className="block w-full rounded-xl border border-zinc-200 px-4 py-2.5 text-left text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                  >
+                    {ex}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {messages.map((m, i) =>
+              m.role === "user" ? (
+                <EditableUserMessage
+                  key={m.id}
+                  text={textOf(m)}
+                  disabled={pending}
+                  hasFollowUps={i < messages.length - 1}
+                  onSubmit={(text) => {
+                    clearError();
+                    chat.editMessage(m.id, text);
+                  }}
+                />
+              ) : (
+                <div key={m.id} className="space-y-2">
+                  <Timeline message={m} running={pending && m.id === lastAssistant?.id} />
+                  {!(pending && m.id === lastAssistant?.id) && (
+                    <div className="space-y-2 pl-7">
+                      <StateBadge
+                        state={m.metadata?.clientState}
+                        onRetry={m.id === lastAssistant?.id && !pending ? () => retry(m.id) : undefined}
+                      />
+                      {agentText(m) && (
+                        <AssistantActions
+                          getText={() => agentText(m)}
+                          feedback={m.metadata?.feedback}
+                          onFeedback={(r) => chat.setFeedback(m, r)}
+                          onRegenerate={m.id === lastAssistant?.id && !pending ? () => retry(m.id) : undefined}
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+              ),
+            )}
+
+            {status === "submitted" && (
+              <p className="text-sm text-zinc-500">Агент думає над першим кроком…</p>
+            )}
+            {pending && (
+              <button onClick={stop} className="text-sm text-zinc-500 underline">
+                зупинити агента
+              </button>
+            )}
+
+            {error && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                <span>{describeError(error)}</span>
                 <button
-                  key={ex}
-                  onClick={() => send(ex)}
-                  className="block w-full rounded-xl border border-zinc-200 px-4 py-2.5 text-left text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                  onClick={() => retry()}
+                  disabled={pending}
+                  className="shrink-0 rounded-lg border border-current px-3 py-1 disabled:opacity-40"
                 >
-                  {ex}
+                  Повторити
                 </button>
-              ))}
-            </div>
-          )}
-
-          {messages.map((m) =>
-            m.role === "user" ? (
-              <UserBubble key={m.id} message={m} />
-            ) : (
-              <Timeline key={m.id} message={m} running={pending && m.id === lastAssistant?.id} />
-            ),
-          )}
-
-          {status === "submitted" && <p className="text-sm text-zinc-500">Агент думає над першим кроком…</p>}
-          {pending && (
-            <button onClick={() => void stop()} className="text-sm text-zinc-500 underline">
-              зупинити агента
-            </button>
-          )}
-
-          {error && (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
-              {describeError(error)}
-            </div>
-          )}
-
-          <div ref={bottomRef} />
+              </div>
+            )}
+          </div>
+          <NewContentButton visible={hasNew} onClick={() => scrollToBottom()} />
         </div>
 
         <form onSubmit={onSubmit} className="border-t border-zinc-200 p-3 dark:border-zinc-800">
@@ -150,6 +211,7 @@ export default function AgentChat() {
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}
               rows={1}
+              aria-label="Задача для агента"
               placeholder="Задача для агента… (Enter — надіслати)"
               className="max-h-40 min-h-9 flex-1 resize-none bg-transparent px-2 py-1.5 text-sm outline-none [field-sizing:content]"
             />
@@ -221,7 +283,7 @@ function Timeline({ message, running }: { message: AgentUIMessage; running: bool
           <li key={i} className="relative">
             <span
               className={`absolute -left-[27px] top-1 size-3 rounded-full border-2 border-white dark:border-zinc-950 ${
-                running && isLast ? "animate-pulse bg-sky-500" : "bg-zinc-400"
+                running && isLast ? "animate-pulse bg-sky-500 motion-reduce:animate-none" : "bg-zinc-400"
               }`}
             />
             <div className="mb-2 flex items-center gap-2 text-xs text-zinc-500">
@@ -239,11 +301,7 @@ function Timeline({ message, running }: { message: AgentUIMessage; running: bool
                 if (p.type === "tool-finalAnswer") return <AnswerCard key={p.toolCallId} part={p} />;
                 if (isToolUIPart(p)) return <ToolCard key={p.toolCallId} part={p} />;
                 if (p.type === "text" && p.text.trim())
-                  return (
-                    <p key={j} className="whitespace-pre-wrap text-sm">
-                      {p.text}
-                    </p>
-                  );
+                  return <Markdown key={j} text={p.text} streaming={running && isLast} />;
                 return null;
               })}
             </div>
@@ -266,19 +324,18 @@ function AnswerCard({ part }: { part: FinalAnswerPart }) {
     medium: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300",
     low: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300",
   };
+  const confidenceLabel = { high: "впевнено", medium: "частково", low: "неповно" };
   return (
     <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 text-sm dark:border-emerald-900 dark:bg-emerald-950/20">
       <div className="mb-2 flex items-center justify-between">
-        <span className="text-xs font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">
-          ✓ finalAnswer
-        </span>
+        <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">Відповідь агента</span>
         {a.confidence && (
           <span className={`rounded-full px-2 py-0.5 text-xs ${confidenceStyle[a.confidence]}`}>
-            confidence: {a.confidence}
+            {confidenceLabel[a.confidence]}
           </span>
         )}
       </div>
-      <p className="whitespace-pre-wrap leading-relaxed">{a.answer}</p>
+      {a.answer && <Markdown text={a.answer} streaming={part.state === "input-streaming"} />}
       {!!a.facts?.length && (
         <table className="mt-3 w-full text-xs">
           <tbody>
@@ -343,17 +400,6 @@ function StepBars({ stats }: { stats: AgentStepStat[] }) {
 }
 
 // ─── Дрібниці ────────────────────────────────────────────────────────────────
-
-function UserBubble({ message }: { message: AgentUIMessage }) {
-  const text = message.parts.map((p) => (p.type === "text" ? p.text : "")).join("");
-  return (
-    <div className="flex justify-end">
-      <div className="max-w-[80%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-zinc-900 px-4 py-2.5 text-sm text-white dark:bg-zinc-100 dark:text-zinc-900">
-        {text}
-      </div>
-    </div>
-  );
-}
 
 function describeError(e: Error): string {
   if (!APICallError.isInstance(e)) return `Агента обірвано: ${e.message}`;

@@ -6,13 +6,27 @@
 //
 // Тема 4: той самий компонент обслуговує і /tools — відрізняються лише `api` і заголовок.
 // Bubble тепер рендерить усі parts по порядку: текст і картки викликів інструментів.
-import { useChat } from "@ai-sdk/react";
+//
+// Тема 6 (UX): useChat → useUxChat. Markdown замість сирого тексту, «розумна» прокрутка,
+// дії над повідомленням (копіювати, інший варіант, 👍/👎, редагувати), бейджі «зупинено/обірвалось»,
+// збереження чату між перезавантаженнями, видимий залишок лімітів, живий регіон для читалок.
 import Link from "next/link";
-import { APICallError, DefaultChatTransport, getToolName, isToolUIPart } from "ai";
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { APICallError, getToolName, isToolUIPart } from "ai";
+import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
 // `import type` — лише типи, серверний модуль (з ключем) у бандл не потрапляє.
 // ToolsUIMessage ⊇ AppUIMessage: ті самі metadata + типізовані tool-частини.
 import type { ToolsUIMessage } from "@/lib/tools";
+import { Markdown } from "@/components/ai/markdown";
+import {
+  AssistantActions,
+  EditableUserMessage,
+  LiveRegion,
+  NewContentButton,
+  RemainingBadge,
+  StateBadge,
+} from "@/components/ai/chat-ux";
+import { useStickToBottom } from "@/hooks/use-stick-to-bottom";
+import { textOf, useUxChat } from "@/hooks/use-ux-chat";
 
 const MAX_MESSAGE_CHARS = 4_000; // має збігатися з src/lib/chat.ts
 
@@ -23,51 +37,44 @@ type Props = {
   title: string;
   subtitle: string;
   emptyHint?: string;
+  /** Тема 6: приклади, що натискаються, — порожній стан підказує, що вміє чат. */
+  examples?: string[];
 };
 
-export default function ChatAiSdk({ api, title, subtitle, emptyHint }: Props) {
+export default function ChatAiSdk({ api, title, subtitle, emptyHint, examples = [] }: Props) {
   const [input, setInput] = useState("");
   const [retryUntil, setRetryUntil] = useState<number | null>(null);
   const [now, setNow] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [totalTokens, setTotalTokens] = useState(0);
-  const stoppedByUser = useRef(false);
-  const bottomRef = useRef<HTMLDivElement>(null);
 
-  const { messages, sendMessage, status, stop, regenerate, error, clearError, setMessages } =
-    useChat<ToolsUIMessage>({
-      transport: new DefaultChatTransport({ api }),
-      // Не перемальовувати на кожен чанк — раз на 50 мс досить для очей.
-      throttle: 50,
-      onFinish({ message, isAbort, isError }) {
-        const usage = message.metadata?.usage;
-        if (usage?.totalTokens) setTotalTokens((t) => t + usage.totalTokens!);
-        if (isAbort && !stoppedByUser.current)
-          setNotice("Відповідь перервано: модель надто довго мовчала (таймаут).");
-        else if (!isError && message.metadata?.finishReason === "length")
-          setNotice("Відповідь обрізана: досягнуто maxOutputTokens.");
-        else if (!isError && message.metadata?.finishReason === "tool-calls")
-          // Тема 4: останній крок закінчився викликом tool, а stopWhen не дав зробити наступний.
-          setNotice("Модель зупинено лімітом кроків (stopWhen) до фінальної відповіді.");
-        stoppedByUser.current = false;
-      },
-      onError(e) {
-        // Не-2xx відповідь (наш JSON з 429/422/5xx) приходить як APICallError з тілом.
-        const body = serverError(e);
-        if (APICallError.isInstance(e) && e.statusCode === 429) {
-          setRetryUntil(Date.now() + (body?.retryAfterSec ?? 10) * 1000);
-          setNow(Date.now());
-        }
-      },
-    });
+  const chat = useUxChat<ToolsUIMessage>({
+    api,
+    onFinish({ message, isError }) {
+      const usage = message.metadata?.usage;
+      if (usage?.totalTokens) setTotalTokens((t) => t + usage.totalTokens!);
+      // «Зупинено вами» / «обірвалось» тепер — бейдж біля самого повідомлення (useUxChat).
+      if (!isError && message.metadata?.finishReason === "length")
+        setNotice("Відповідь обрізана: досягнуто maxOutputTokens.");
+      else if (!isError && message.metadata?.finishReason === "tool-calls")
+        // Тема 4: останній крок закінчився викликом tool, а stopWhen не дав зробити наступний.
+        setNotice("Модель зупинено лімітом кроків (stopWhen) до фінальної відповіді.");
+    },
+    onError(e) {
+      // Не-2xx відповідь (наш JSON з 429/422/5xx) приходить як APICallError з тілом.
+      const body = serverError(e);
+      if (APICallError.isInstance(e) && e.statusCode === 429) {
+        setRetryUntil(Date.now() + (body?.retryAfterSec ?? 10) * 1000);
+        setNow(Date.now());
+      }
+    },
+  });
+  const { messages, sendMessage, status, stop, regenerate, error, clearError, setMessages } = chat;
 
   const pending = status === "submitted" || status === "streaming";
   const lastAssistant = messages.findLast((m) => m.role === "assistant");
   const lastMeta = lastAssistant?.metadata;
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, status]);
+  const { scrollRef, onScroll, hasNew, scrollToBottom } = useStickToBottom(chat.version);
 
   useEffect(() => {
     if (!retryUntil) return;
@@ -83,13 +90,17 @@ export default function ChatAiSdk({ api, title, subtitle, emptyHint }: Props) {
   const tooLong = input.length > MAX_MESSAGE_CHARS;
   const canSend = !pending && !waitSec && input.trim().length > 0 && !tooLong;
 
-  function onSubmit(e?: FormEvent) {
-    e?.preventDefault();
-    if (!canSend) return;
+  function send(text: string) {
     setNotice(null);
     clearError();
-    void sendMessage({ text: input.trim() });
+    void sendMessage({ text });
     setInput("");
+    scrollToBottom(false); // своє повідомлення — завжди показуємо, навіть якщо читали вгорі
+  }
+
+  function onSubmit(e?: FormEvent) {
+    e?.preventDefault();
+    if (canSend) send(input.trim());
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -99,27 +110,30 @@ export default function ChatAiSdk({ api, title, subtitle, emptyHint }: Props) {
     }
   }
 
-  function onStop() {
-    stoppedByUser.current = true;
-    void stop();
-  }
-
   function reset() {
-    void stop();
-    setMessages([]);
+    void chat.stop();
+    setMessages([]); // порожній список → usePersistedMessages прибирає і збережене
     clearError();
     setNotice(null);
   }
 
+  function retry(messageId?: string) {
+    setNotice(null);
+    clearError();
+    void regenerate(messageId ? { messageId } : undefined);
+  }
+
   return (
     <div className="mx-auto flex h-dvh w-full max-w-6xl gap-6 p-4 sm:p-6">
+      <LiveRegion status={status} hasMessages={messages.length > 0} />
       <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
-        <header className="flex items-center justify-between border-b border-zinc-200 px-5 py-3 dark:border-zinc-800">
-          <div>
+        <header className="flex items-center justify-between gap-3 border-b border-zinc-200 px-5 py-3 dark:border-zinc-800">
+          <div className="min-w-0">
             <h1 className="text-base font-semibold">{title}</h1>
             <p className="text-xs text-zinc-500">{subtitle}</p>
           </div>
           <div className="flex items-center gap-2">
+            <RemainingBadge remaining={chat.remaining} />
             <Link
               href="/"
               className="rounded-lg px-3 py-1.5 text-sm text-zinc-600 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-900"
@@ -136,56 +150,83 @@ export default function ChatAiSdk({ api, title, subtitle, emptyHint }: Props) {
           </div>
         </header>
 
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-6">
-          {messages.length === 0 && (
-            <p className="mx-auto mt-16 max-w-sm text-center text-sm text-zinc-500">
-              {emptyHint ?? "Напишіть щось, щоб почати."}
-            </p>
-          )}
+        <div className="relative min-h-0 flex-1">
+          <div ref={scrollRef} onScroll={onScroll} className="h-full space-y-4 overflow-y-auto px-5 py-6">
+            {messages.length === 0 && (
+              <div className="mx-auto mt-12 max-w-md space-y-2 text-center text-sm text-zinc-500">
+                <p>{emptyHint ?? "Напишіть щось, щоб почати."}</p>
+                {examples.map((ex) => (
+                  <button
+                    key={ex}
+                    onClick={() => send(ex)}
+                    disabled={!!waitSec}
+                    className="block w-full rounded-xl border border-zinc-200 px-4 py-2.5 text-left text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
+                  >
+                    {ex}
+                  </button>
+                ))}
+              </div>
+            )}
 
-          {!!lastMeta?.historyTrimmed && (
-            <Notice>
-              Старі повідомлення ({lastMeta.historyTrimmed}) не влізли в бюджет і не були
-              надіслані моделі.
-            </Notice>
-          )}
+            {!!lastMeta?.historyTrimmed && (
+              <Notice>
+                Старі повідомлення ({lastMeta.historyTrimmed}) не влізли в бюджет і не були
+                надіслані моделі.
+              </Notice>
+            )}
 
-          {messages.map((m) => (
-            <Bubble key={m.id} message={m} />
-          ))}
+            {messages.map((m, i) =>
+              m.role === "user" ? (
+                <EditableUserMessage
+                  key={m.id}
+                  text={textOf(m)}
+                  disabled={pending}
+                  hasFollowUps={i < messages.length - 1}
+                  onSubmit={(text) => {
+                    setNotice(null);
+                    clearError();
+                    chat.editMessage(m.id, text);
+                  }}
+                />
+              ) : (
+                <AssistantMessage
+                  key={m.id}
+                  message={m}
+                  streaming={pending && m.id === lastAssistant?.id}
+                  isLast={m.id === lastAssistant?.id}
+                  busy={pending}
+                  onFeedback={(r) => chat.setFeedback(m, r)}
+                  onRegenerate={() => retry(m.id)}
+                />
+              ),
+            )}
 
-          {pending && (
-            <div className="flex items-center gap-2 text-sm text-zinc-500">
-              {/* status замість нашого pending + перевірки «чи є вже текст» */}
-              {status === "submitted" ? "Модель думає…" : "Модель пише…"}
-              <button onClick={onStop} className="ml-2 underline">
-                стоп
+            {status === "submitted" && <p className="text-sm text-zinc-500">Модель думає…</p>}
+            {pending && (
+              <button onClick={stop} className="text-sm text-zinc-500 underline">
+                зупинити
               </button>
-            </div>
-          )}
+            )}
 
-          {notice && !pending && <Notice>{notice}</Notice>}
+            {notice && !pending && <Notice>{notice}</Notice>}
 
-          {error && (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
-              <span>
-                {describeError(error)}
-                {waitSec > 0 && ` Спробуйте через ${waitSec} с.`}
-              </span>
-              <button
-                onClick={() => {
-                  clearError();
-                  void regenerate();
-                }}
-                disabled={pending || waitSec > 0}
-                className="shrink-0 rounded-lg border border-current px-3 py-1 disabled:opacity-40"
-              >
-                Повторити
-              </button>
-            </div>
-          )}
-
-          <div ref={bottomRef} />
+            {error && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                <span>
+                  {describeError(error)}
+                  {waitSec > 0 && ` Спробуйте через ${waitSec} с.`}
+                </span>
+                <button
+                  onClick={() => retry()}
+                  disabled={pending || waitSec > 0}
+                  className="shrink-0 rounded-lg border border-current px-3 py-1 disabled:opacity-40"
+                >
+                  Повторити
+                </button>
+              </div>
+            )}
+          </div>
+          <NewContentButton visible={hasNew} onClick={() => scrollToBottom()} />
         </div>
 
         <form onSubmit={onSubmit} className="border-t border-zinc-200 p-3 dark:border-zinc-800">
@@ -195,6 +236,7 @@ export default function ChatAiSdk({ api, title, subtitle, emptyHint }: Props) {
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}
               rows={1}
+              aria-label="Повідомлення"
               placeholder={
                 waitSec ? `Ліміт запитів — зачекайте ${waitSec} с` : "Повідомлення… (Enter — надіслати)"
               }
@@ -298,31 +340,55 @@ function describeError(e: Error): string {
   }
 }
 
-function Bubble({ message }: { message: ToolsUIMessage }) {
-  const isUser = message.role === "user";
+function AssistantMessage({
+  message,
+  streaming,
+  isLast,
+  busy,
+  onFeedback,
+  onRegenerate,
+}: {
+  message: ToolsUIMessage;
+  streaming: boolean;
+  isLast: boolean;
+  busy: boolean;
+  onFeedback: (r: "up" | "down") => void;
+  onRegenerate: () => void;
+}) {
   // Відповідь — це масив parts у порядку появи: step-start, tool-*, text, step-start, text...
+  const lastTextIndex = message.parts.findLastIndex((p) => p.type === "text");
   const blocks = message.parts.flatMap((part, i) => {
-    if (part.type === "text") return part.text ? [<Text key={i} text={part.text} isUser={isUser} />] : [];
+    if (part.type === "text")
+      return part.text
+        ? [
+            <div
+              key={i}
+              className="max-w-[80%] rounded-2xl rounded-bl-md bg-zinc-100 px-4 py-2.5 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+            >
+              {/* Каретка — лише в останньому текстовому блоці, поки йде стрім */}
+              <Markdown text={part.text} streaming={streaming && i === lastTextIndex} />
+            </div>,
+          ]
+        : [];
     // isToolUIPart звужує тип до `tool-${name}` (getCurrentTime | calculate | getWeather).
     if (isToolUIPart(part)) return [<ToolCard key={part.toolCallId} part={part} />];
     return []; // step-start, reasoning тощо — не показуємо
   });
-  if (blocks.length === 0) return null;
+  const meta = message.metadata;
+  const text = textOf(message);
+  if (blocks.length === 0 && !meta?.clientState) return null;
   return (
-    <div className={`flex flex-col gap-2 ${isUser ? "items-end" : "items-start"}`}>{blocks}</div>
-  );
-}
-
-function Text({ text, isUser }: { text: string; isUser: boolean }) {
-  return (
-    <div
-      className={`max-w-[80%] whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
-        isUser
-          ? "rounded-br-md bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-          : "rounded-bl-md bg-zinc-100 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-      }`}
-    >
-      {text}
+    <div className="flex flex-col items-start gap-2">
+      {blocks}
+      <StateBadge state={meta?.clientState} onRetry={isLast && !busy ? onRegenerate : undefined} />
+      {!streaming && text && (
+        <AssistantActions
+          getText={() => text}
+          feedback={meta?.feedback}
+          onFeedback={onFeedback}
+          onRegenerate={isLast && !busy ? onRegenerate : undefined}
+        />
+      )}
     </div>
   );
 }

@@ -35,6 +35,12 @@ export type ChatMetadata = {
     reasoningTokens?: number;
     totalTokens?: number;
   };
+  // Тема 6: поля, які ставить лише КЛІЄНТ (через setMessages) і зберігає в localStorage.
+  // Сервер metadata з історії не читає (parseUiMessages бере лише текст), тож довіряти їм не треба.
+  /** Чим закінчилась відповідь, якщо не штатно: зупинив користувач / обірвалось (таймаут, мережа). */
+  clientState?: "stopped" | "interrupted";
+  /** Відгук користувача 👍/👎. */
+  feedback?: "up" | "down";
 };
 
 /** UIMessage з нашими метаданими — спільний тип для роуту і useChat. */
