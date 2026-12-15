@@ -30,6 +30,9 @@ export const AGENT_SYSTEM_PROMPT = `${TOOLS_SYSTEM_PROMPT}
 Незалежні виклики (напр. погода у двох містах) роби в ОДНОМУ кроці, паралельно.
 Коли даних достатньо — дай фінальну відповідь текстом, без зайвих викликів.`;
 
+const FINAL_STEP_HINT =
+  "Ліміт кроків вичерпано. Дай найкращу відповідь на основі вже отриманих даних і чесно скажи, чого не вдалося з'ясувати.";
+
 /** Чому цикл зупинився. Назви навмисно схожі на `stoppedBy` з SDK (див. agent.ts). */
 export type ManualStopReason =
   | "model" // модель відповіла без tool-calls — природний фінал
@@ -51,7 +54,8 @@ export type TraceStep = {
   finishReason: string;
   text: string;
   toolCalls: TraceToolCall[];
-  usage: { input: number; output: number; total: number };
+  /** cacheRead — скільки input-токенів прочитано з кешу (Тема 8). */
+  usage: { input: number; output: number; total: number; cacheRead: number };
   ms: number;
 };
 
@@ -131,10 +135,13 @@ export async function runManualAgentLoop({
   if (stoppedBy !== "model") {
     const started = Date.now();
     const messagesSent = messages.length;
+    // Тема 8: вказівку «підсумуй» додаємо В КІНЕЦЬ messages, а НЕ дописуємо до instructions.
+    // instructions стоять на самому початку промпту: змінити їх = зламати кешований префікс
+    // (system + уся історія кроків) саме на найдовшому запиті циклу.
+    messages.push({ role: "user", content: FINAL_STEP_HINT });
     const r = await generateText({
       model: chatModel,
-      instructions: `${AGENT_SYSTEM_PROMPT}
-Ліміт кроків вичерпано. Дай найкращу відповідь на основі вже отриманих даних і чесно скажи, чого не вдалося з'ясувати.`,
+      instructions: AGENT_SYSTEM_PROMPT, // той самий рядок, що й на кроках 0…N → префікс збігається
       messages,
       tools: chatTools, // історія містить tool-calls → описи tools мають бути…
       toolChoice: "none", // …але викликати їх модель уже не може
@@ -205,5 +212,10 @@ export function toTraceStep<TOOLS extends ToolSet>(
 function toUsage(u: LanguageModelUsage) {
   const input = u.inputTokens ?? 0;
   const output = u.outputTokens ?? 0;
-  return { input, output, total: u.totalTokens ?? input + output };
+  return {
+    input,
+    output,
+    total: u.totalTokens ?? input + output,
+    cacheRead: u.inputTokenDetails.cacheReadTokens ?? 0,
+  };
 }

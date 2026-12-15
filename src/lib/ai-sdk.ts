@@ -7,6 +7,7 @@ import {
   createUIMessageStreamResponse,
   LoadAPIKeyError,
   RetryError,
+  StreamProviderError,
   type FinishReason,
   type UIMessage,
   type UIMessageChunk,
@@ -16,7 +17,7 @@ import { GEMINI_MODEL } from "./gemini";
 
 // Провайдер за замовчуванням читає GOOGLE_GENERATIVE_AI_API_KEY.
 // У нас ключ уже лежить у GEMINI_API_KEY, тож передаємо явно.
-const google = createGoogle({ apiKey: process.env.GEMINI_API_KEY });
+export const google = createGoogle({ apiKey: process.env.GEMINI_API_KEY });
 
 /** Модель — просто значення. Замінити провайдера = змінити цей рядок. */
 export const chatModel = google(GEMINI_MODEL);
@@ -132,6 +133,14 @@ export function classifyAiError(err: unknown): ClassifiedError {
       default:
         return { status: 502, error: "AI service unavailable" };
     }
+  }
+
+  // Помилка, що прийшла ВЖЕ ВСЕРЕДИНІ стріму (HTTP 200 відкрився, а потім провайдер надіслав
+  // error-подію: напр. 503 «high demand»). Статус лежить у statusCode — класифікуємо так само.
+  if (StreamProviderError.isInstance(e) && typeof e.statusCode === "number") {
+    console.error(`[ai-sdk] StreamProviderError ${e.statusCode}:`, e.message);
+    if (e.statusCode === 429) return { status: 429, error: "Too many requests, try again later" };
+    if (e.statusCode >= 500) return { status: 502, error: "AI service unavailable" };
   }
 
   console.error("[ai-sdk] Unexpected error:", err);

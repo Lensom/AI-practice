@@ -7,7 +7,7 @@
 //   for (step < maxSteps)                    stopWhen: isStepCount(AGENT_MAX_STEPS)
 //   if (toolCalls.length === 0) break        toolChoice "required" + hasToolCall("finalAnswer")
 //   детектор зациклення → break              prepareStep → змусити finalAnswer
-//   фінальний крок з toolChoice "none"       prepareStep → activeTools: ["finalAnswer"]
+//   фінальний крок з toolChoice "none"       prepareStep → toolChoice: finalAnswer
 //   messages.push(...responseMessages)       SDK робить сам
 //   onStepTokens після кожного кроку         onStepEnd
 //
@@ -134,24 +134,37 @@ export const agent = new ToolLoopAgent({
   ],
 
   // Виконується ПЕРЕД кожним кроком. Повернене діє лише на цей крок (крім instructions/messages).
-  prepareStep: ({ stepNumber, steps }) => {
+  prepareStep: ({ stepNumber, steps, messages }) => {
     const reason = forceFinalReason(stepNumber, steps);
     if (!reason) return {}; // звичайний крок: усі tools, toolChoice "required"
 
-    // Примусовий фінал: модель бачить ЛИШЕ finalAnswer і мусить викликати саме його.
+    // Примусовий фінал: модель мусить викликати саме finalAnswer.
     // Аналог кроку ⑥ ручного циклу (toolChoice "none"), але відповідь — структурована.
+    //
+    // Тема 8 (prompt caching): ПРЕФІКС НЕ ЧІПАЄМО.
+    //   ✗ instructions: `${AGENT_INSTRUCTIONS}\n…` — змінює початок промпту → кеш втрачено цілком;
+    //   ✗ activeTools: ["finalAnswer"] — змінює набір описів tools, що теж іде на початку;
+    //   ✓ toolChoice — обмеження на ВИХІД моделі (що їй дозволено згенерувати), а не опис tools;
+    //     чи впливає він на кеш у конкретного провайдера — перевіряйте за cacheRead у трасі;
+    //   ✓ вказівка — новим user-повідомленням у КІНЕЦЬ. Override messages у prepareStep
+    //     зберігається для наступних кроків, але це й так останній крок.
     return {
-      activeTools: ["finalAnswer"],
       toolChoice: { type: "tool", toolName: "finalAnswer" },
-      instructions: `${AGENT_INSTRUCTIONS}
-${FORCE_HINT[reason]} Виклич finalAnswer з тим, що вже маєш; у unresolved чесно перелічи, чого не з'ясовано.`,
+      messages: [
+        ...messages,
+        {
+          role: "user",
+          content: `${FORCE_HINT[reason]} Виклич finalAnswer з тим, що вже маєш; у unresolved чесно перелічи, чого не з'ясовано.`,
+        },
+      ],
     };
   },
 });
 
 // ─── Типи для стрімінгового /api/agent і сторінки /agent ─────────────────────
 
-export type AgentStepStat = { tokens: number; forced: ForceReason | null };
+/** cachedTokens — input-токени кроку, прочитані з кешу (Тема 8). */
+export type AgentStepStat = { tokens: number; cachedTokens: number; forced: ForceReason | null };
 
 /** metadata повідомлення асистента: те саме, що в чаті, + інформація про цикл. */
 export type AgentMetadata = ChatMetadata & {

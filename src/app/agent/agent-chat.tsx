@@ -289,6 +289,11 @@ function Timeline({ message, running }: { message: AgentUIMessage; running: bool
             <div className="mb-2 flex items-center gap-2 text-xs text-zinc-500">
               <span className="font-semibold text-zinc-700 dark:text-zinc-300">Крок {i}</span>
               {stat && <span className="font-mono">{stat.tokens} tok</span>}
+              {stat && stat.cachedTokens > 0 && (
+                <span className="font-mono text-emerald-600 dark:text-emerald-400" title="input-токени з кешу">
+                  ⚡{stat.cachedTokens} cached
+                </span>
+              )}
               {stat?.forced && (
                 <span className="rounded-full bg-amber-100 px-2 py-0.5 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
                   примусовий фінал: {FORCE_LABEL[stat.forced]}

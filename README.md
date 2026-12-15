@@ -19,3 +19,4 @@ npm run mcp:inspect # MCP Inspector UI for the stdio server (http://localhost:62
 | 5 | Agent loop | `src/lib/agent-loop.ts`, `src/lib/agent.ts`, page `/agent` |
 | 6 | UX for AI chat | `src/components/ai`, `src/hooks` |
 | 7 | MCP (in progress) | server: `mcp/`, `/api/mcp` (HTTP, Bearer `MCP_AUTH_TOKEN`); client: `src/lib/mcp-client.ts`, `/api/chat/mcp`, page `/mcp` |
+| 8 | Prompt caching | `src/lib/prompt-cache.ts`, `/api/cache/implicit`, `/api/cache/explicit`, page `/cache`; cache-safe final step in agents |

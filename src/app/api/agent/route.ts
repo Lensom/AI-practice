@@ -86,7 +86,11 @@ export async function POST(request: Request) {
         const forced = forceFinalReason(steps.length, steps);
         steps.push({ usage: part.usage, toolCalls: current });
         current = [];
-        stepStats.push({ tokens: part.usage.totalTokens ?? 0, forced });
+        stepStats.push({
+          tokens: part.usage.totalTokens ?? 0,
+          cachedTokens: part.usage.inputTokenDetails.cacheReadTokens ?? 0,
+          forced,
+        });
         // Знімок масиву цілком: на клієнті metadata зливається, тож новий знімок покриває старий.
         return metadata({ stepStats: [...stepStats] });
       }
