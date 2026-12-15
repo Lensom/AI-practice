@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "ai-product-tools": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["--import", "tsx", "mcp/stdio.ts"]
+    }
+  }
+}

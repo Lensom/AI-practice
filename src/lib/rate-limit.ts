@@ -49,12 +49,20 @@ export type LimitResult =
   | { ok: true; remaining: number }
   | { ok: false; reason: "rate" | "budget"; retryAfterSec: number };
 
-/** Викликати ДО звернення до моделі. Сам запит теж рахується (навіть якщо далі буде 422). */
-export function checkLimits(clientId: string, now = Date.now()): LimitResult {
+/**
+ * Викликати ДО звернення до моделі. Сам запит теж рахується (навіть якщо далі буде 422).
+ * `perMinute` — для endpoint'ів з іншим профілем навантаження (Тема 7: /api/mcp — один хід чату
+ * дає кілька MCP-запитів: initialize + tools/list + tools/call…).
+ */
+export function checkLimits(
+  clientId: string,
+  now = Date.now(),
+  perMinute = REQUESTS_PER_MINUTE,
+): LimitResult {
   sweep(now);
 
   const minute = bump(`rpm:${clientId}`, 1, now + 60_000, now);
-  if (minute.value > REQUESTS_PER_MINUTE) {
+  if (minute.value > perMinute) {
     return {
       ok: false,
       reason: "rate",
@@ -71,7 +79,7 @@ export function checkLimits(clientId: string, now = Date.now()): LimitResult {
     };
   }
 
-  return { ok: true, remaining: REQUESTS_PER_MINUTE - minute.value };
+  return { ok: true, remaining: perMinute - minute.value };
 }
 
 /**

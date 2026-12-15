@@ -10,7 +10,6 @@
 //   • інакше 200 + UI Message Stream (SSE): start → text-delta… → finish → [DONE].
 import {
   convertToModelMessages,
-  createUIMessageStreamResponse,
   streamText,
   toUIMessageStream,
   type ToolSet,
@@ -20,7 +19,7 @@ import {
   classifyAiError,
   GEMINI_MODEL,
   parseUiMessages,
-  peekFirstChunk,
+  respondWithUiStream,
   toUiMessages,
   type AppUIMessage,
   type ChatMetadata,
@@ -111,45 +110,11 @@ export async function POST(request: Request) {
     },
   });
 
-  // 6. Чекаємо першого змістовного чанка ДО відправки заголовків.
-  const { first, stream } = await peekFirstChunk(uiStream);
-
-  if (first.kind === "error") {
-    await stream.cancel();
-    const { status, error } = classifyAiError(startError);
-    return Response.json(
-      { error },
-      {
-        status,
-        headers: status === 429 ? { "Retry-After": "10" } : undefined,
-      },
-    );
-  }
-  if (first.kind === "abort") {
-    await stream.cancel();
-    // Клієнт уже пішов — відповідь ніхто не прочитає; інакше це наш firstChunkMs.
-    return Response.json(
-      { error: "Model request timed out" },
-      { status: request.signal.aborted ? 499 : 504 },
-    );
-  }
-  if (first.kind === "empty") {
-    await stream.cancel();
-    return first.finishReason === "content-filter"
-      ? Response.json(
-          { error: "Prompt was blocked", reason: "content-filter" },
-          { status: 422 },
-        )
-      : Response.json(
-          { error: "Model returned no text", finishReason: first.finishReason },
-          { status: 502 },
-        );
-  }
-
-  // 7. Пішов текст — віддаємо стрім. Заголовки SSE (no-cache, x-accel-buffering,
-  // x-vercel-ai-ui-message-stream: v1) SDK ставить сам.
-  return createUIMessageStreamResponse({
-    stream,
+  // 6–7. Чекаємо першого змістовного чанка ДО відправки заголовків:
+  // помилка старту → JSON з правильним статусом; пішов текст → 200 + стрім.
+  return respondWithUiStream(uiStream, {
+    signal: request.signal,
+    getStartError: () => startError,
     headers: { "RateLimit-Remaining": String(limit.remaining) },
   });
 }

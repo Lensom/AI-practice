@@ -4,8 +4,10 @@
 import { createGoogle } from "@ai-sdk/google";
 import {
   APICallError,
+  createUIMessageStreamResponse,
   LoadAPIKeyError,
   RetryError,
+  StreamProviderError,
   type FinishReason,
   type UIMessage,
   type UIMessageChunk,
@@ -15,7 +17,7 @@ import { GEMINI_MODEL } from "./gemini";
 
 // Провайдер за замовчуванням читає GOOGLE_GENERATIVE_AI_API_KEY.
 // У нас ключ уже лежить у GEMINI_API_KEY, тож передаємо явно.
-const google = createGoogle({ apiKey: process.env.GEMINI_API_KEY });
+export const google = createGoogle({ apiKey: process.env.GEMINI_API_KEY });
 
 /** Модель — просто значення. Замінити провайдера = змінити цей рядок. */
 export const chatModel = google(GEMINI_MODEL);
@@ -34,6 +36,12 @@ export type ChatMetadata = {
     reasoningTokens?: number;
     totalTokens?: number;
   };
+  // Тема 6: поля, які ставить лише КЛІЄНТ (через setMessages) і зберігає в localStorage.
+  // Сервер metadata з історії не читає (parseUiMessages бере лише текст), тож довіряти їм не треба.
+  /** Чим закінчилась відповідь, якщо не штатно: зупинив користувач / обірвалось (таймаут, мережа). */
+  clientState?: "stopped" | "interrupted";
+  /** Відгук користувача 👍/👎. */
+  feedback?: "up" | "down";
 };
 
 /** UIMessage з нашими метаданими — спільний тип для роуту і useChat. */
@@ -127,6 +135,14 @@ export function classifyAiError(err: unknown): ClassifiedError {
     }
   }
 
+  // Помилка, що прийшла ВЖЕ ВСЕРЕДИНІ стріму (HTTP 200 відкрився, а потім провайдер надіслав
+  // error-подію: напр. 503 «high demand»). Статус лежить у statusCode — класифікуємо так само.
+  if (StreamProviderError.isInstance(e) && typeof e.statusCode === "number") {
+    console.error(`[ai-sdk] StreamProviderError ${e.statusCode}:`, e.message);
+    if (e.statusCode === 429) return { status: 429, error: "Too many requests, try again later" };
+    if (e.statusCode >= 500) return { status: 502, error: "AI service unavailable" };
+  }
+
   console.error("[ai-sdk] Unexpected error:", err);
   return { status: 500, error: "Internal error" };
 }
@@ -138,6 +154,8 @@ export function classifyAiError(err: unknown): ClassifiedError {
 // Тому, як у Темі 2, читаємо стрім до першого змістовного чанка, і лише тоді вирішуємо:
 // звичайна JSON-помилка з правильним статусом — чи 200 і стрім.
 
+// Тема 4: "tool-input-start" — теж «зміст». Модель може почати відповідь одразу з виклику
+// інструмента, без жодного слова тексту — це НЕ порожня відповідь.
 const CONTENT_CHUNKS = new Set<UIMessageChunk["type"]>([
   "text-delta",
   "reasoning-delta",
@@ -145,7 +163,7 @@ const CONTENT_CHUNKS = new Set<UIMessageChunk["type"]>([
 ]);
 
 export type FirstChunk =
-  | { kind: "content" } // пішов текст — стрімимо
+  | { kind: "content" } // пішов текст або виклик tool — стрімимо
   | { kind: "error" } // помилка до першого слова
   | { kind: "abort" } // таймаут firstChunkMs або клієнт пішов
   | { kind: "empty"; finishReason?: FinishReason }; // завершилось без тексту (напр. content-filter)
@@ -196,4 +214,46 @@ export async function peekFirstChunk<T extends UIMessageChunk>(
   });
 
   return { first, stream: replay };
+}
+
+/**
+ * Кроки 6–7 будь-якого useChat-роуту: дочекатися першого змістовного чанка і вирішити —
+ * JSON-помилка з правильним статусом чи 200 + UI Message Stream.
+ * `getStartError` — геттер, бо помилку записує onError у streamText уже під час читання стріму.
+ */
+export async function respondWithUiStream(
+  uiStream: ReadableStream<UIMessageChunk>,
+  opts: { signal: AbortSignal; getStartError: () => unknown; headers?: Record<string, string> },
+): Promise<Response> {
+  const { first, stream } = await peekFirstChunk(uiStream);
+
+  if (first.kind === "error") {
+    await stream.cancel();
+    const { status, error } = classifyAiError(opts.getStartError());
+    return Response.json(
+      { error },
+      { status, headers: status === 429 ? { "Retry-After": "10" } : undefined },
+    );
+  }
+  if (first.kind === "abort") {
+    await stream.cancel();
+    // Клієнт уже пішов — відповідь ніхто не прочитає; інакше це наш firstChunkMs.
+    return Response.json(
+      { error: "Model request timed out" },
+      { status: opts.signal.aborted ? 499 : 504 },
+    );
+  }
+  if (first.kind === "empty") {
+    await stream.cancel();
+    return first.finishReason === "content-filter"
+      ? Response.json({ error: "Prompt was blocked", reason: "content-filter" }, { status: 422 })
+      : Response.json(
+          { error: "Model returned no text", finishReason: first.finishReason },
+          { status: 502 },
+        );
+  }
+
+  // Пішов текст або виклик tool — віддаємо стрім. Заголовки SSE
+  // (no-cache, x-accel-buffering, x-vercel-ai-ui-message-stream: v1) SDK ставить сам.
+  return createUIMessageStreamResponse({ stream, headers: opts.headers });
 }
