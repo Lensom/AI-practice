@@ -1,8 +1,8 @@
-// POST /api/agent/manual — Тема 5, крок 1: ручний агентний цикл.
-// Тіло: { "task": "..." }. Відповідь: JSON-траса всіх кроків (без стрімінгу — ціль побачити цикл).
+// POST /api/agent/manual — Topic 5, step 1: a hand-written agent loop.
+// Body: { "task": "..." }. Response: JSON trace of all steps (no streaming — the goal is to see the loop).
 //
 //   curl -X POST localhost:3000/api/agent/manual -H "content-type: application/json" \
-//     -d '{"task":"Порівняй погоду в Києві й Львові, різницю в °F, і котра година в Нью-Йорку"}'
+//     -d '{"task":"Compare the weather in Kyiv and Lviv, the difference in °F, and the time in New York"}'
 import { classifyAiError } from "@/lib/ai-sdk";
 import { runManualAgentLoop } from "@/lib/agent-loop";
 import { MAX_MESSAGE_CHARS } from "@/lib/chat";
@@ -30,7 +30,7 @@ export async function POST(request: Request) {
     const trace = await runManualAgentLoop({
       task,
       abortSignal: request.signal,
-      // Облік ПОКРОКОВО: якщо крок 4 впаде, токени кроків 0–3 вже витрачені й записані.
+      // Accounting PER STEP: if step 4 fails, the tokens of steps 0–3 are already spent and recorded.
       onStepTokens: (tokens) => recordTokens(clientId, tokens),
     });
     return Response.json(trace, {

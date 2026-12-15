@@ -1,7 +1,7 @@
 "use client";
 
-// UI до POST /api/chat (Тема 1, без стрімінгу) і POST /api/chat/stream (Тема 2, SSE).
-// Клієнт тримає всю історію і щоразу надсилає її повністю — модель stateless.
+// UI for POST /api/chat (Topic 1, no streaming) and POST /api/chat/stream (Topic 2, SSE).
+// The client keeps the whole history and sends it in full every time — the model is stateless.
 import {
   useEffect,
   useRef,
@@ -36,14 +36,14 @@ type ChatErr = {
   finishReason?: string;
 };
 
-/** Що сталося під час останнього запиту — показуємо в панелі «Під капотом». */
+/** What happened during the last request — shown in the "Under the hood" panel. */
 type Mode = "stream" | "json";
 
 type RequestInfo = {
   mode: Mode;
   status: number;
   ms: number;
-  ttftMs?: number; // time to first token — головна метрика стрімінгу
+  ttftMs?: number; // time to first token — the key streaming metric
   chunks?: number;
   sentMessages: number;
   remaining: string | null;
@@ -51,10 +51,10 @@ type RequestInfo = {
   err?: ChatErr;
 };
 
-const MAX_MESSAGE_CHARS = 4_000; // має збігатися з лімітом у src/lib/chat.ts
-// (не імпортуємо звідти: той модуль тягне @google/genai у клієнтський бандл)
+const MAX_MESSAGE_CHARS = 4_000; // must match the limit in src/lib/chat.ts
+// (not imported from there: that module pulls @google/genai into the client bundle)
 
-/** Секундомір: повертає функцію «скільки мс минуло від старту». */
+/** Stopwatch: returns a function "how many ms have passed since start". */
 function startTimer() {
   const started = performance.now();
   return () => Math.round(performance.now() - started);
@@ -66,7 +66,7 @@ export default function Chat() {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [retryUntil, setRetryUntil] = useState<number | null>(null);
-  const [now, setNow] = useState(0); // реальний час ставимо лише в обробниках подій (не під час рендеру)
+  const [now, setNow] = useState(0); // real time is set only in event handlers (not during render)
   const [info, setInfo] = useState<RequestInfo | null>(null);
   const [totalTokens, setTotalTokens] = useState(0);
   const [showPayload, setShowPayload] = useState(false);
@@ -79,7 +79,7 @@ export default function Chat() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, pending]);
 
-  // Зворотний відлік після 429
+  // Countdown after a 429
   useEffect(() => {
     if (!retryUntil) return;
     const id = setInterval(() => {
@@ -102,7 +102,7 @@ export default function Chat() {
     const controller = new AbortController();
     abortRef.current = controller;
     const elapsed = startTimer();
-    let streamedText = ""; // що вже показали користувачу — щоб не загубити при обриві
+    let streamedText = ""; // what we've already shown the user — so it isn't lost if the stream breaks
 
     try {
       const res = await fetch(
@@ -121,7 +121,7 @@ export default function Chat() {
         remaining: res.headers.get("RateLimit-Remaining"),
       };
 
-      // Помилка ДО старту стріму — в обох режимах це звичайний JSON з HTTP-статусом
+      // An error BEFORE the stream starts — in both modes it's plain JSON with an HTTP status
       const isStream = res.headers
         .get("Content-Type")
         ?.startsWith("text/event-stream");
@@ -141,7 +141,7 @@ export default function Chat() {
         return;
       }
 
-      // Стрім: додаємо порожню репліку моделі і дописуємо в неї кожен delta
+      // Stream: add an empty model reply and append each delta to it
       let ttftMs: number | undefined;
       let chunks = 0;
       for await (const e of readSseStream(res.body!)) {
@@ -157,7 +157,7 @@ export default function Chat() {
           setInfo({ ...base, ms: elapsed(), ttftMs, chunks, ok });
           addTokens(ok.usage);
         } else if (e.event === "error") {
-          // Статус був 200, але щось зламалось посередині
+          // The status was 200, but something broke midway
           setInfo({ ...base, ms: elapsed(), ttftMs, chunks, err: e.data });
           setError(
             streamedText
@@ -170,7 +170,7 @@ export default function Chat() {
       if ((e as Error).name === "AbortError") setError("Запит скасовано.");
       else setError("Мережа недоступна або з'єднання обірвалось.");
     } finally {
-      // Частину відповіді, що вже прийшла, лишаємо в історії; порожню репліку прибираємо
+      // Keep the part of the answer that already arrived in history; remove an empty reply
       if (!streamedText)
         setMessages((m) =>
           m.at(-1)?.role === "model" && !m.at(-1)!.text ? m.slice(0, -1) : m,
@@ -224,7 +224,7 @@ export default function Chat() {
     }
   }
 
-  // Повтор після помилки: остання репліка вже user, надсилаємо ту саму історію
+  // Retry after an error: the last reply is already the user's, send the same history
   const lastIsUser = messages.at(-1)?.role === "user";
   function retry() {
     if (lastIsUser && !pending && !waitSec) void send(messages);
@@ -239,7 +239,7 @@ export default function Chat() {
 
   return (
     <div className="mx-auto flex h-dvh w-full max-w-6xl gap-6 p-4 sm:p-6">
-      {/* Чат */}
+      {/* Chat */}
       <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-950">
         <header className="flex items-center justify-between border-b border-zinc-200 px-5 py-3 dark:border-zinc-800">
           <div>
@@ -404,7 +404,7 @@ export default function Chat() {
         </form>
       </section>
 
-      {/* Під капотом */}
+      {/* Under the hood */}
       <aside className="hidden w-80 shrink-0 flex-col gap-4 overflow-y-auto lg:flex">
         <Panel title="Останній запит">
           {!info ? (

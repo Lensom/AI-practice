@@ -1,21 +1,21 @@
 "use client";
 
-// Тема 6 — чат переживає перезавантаження сторінки (localStorage).
+// Topic 6 — the chat survives a page reload (localStorage).
 //
-// Чому не на сервері? Поки немає логіну, немає й «чийого» чату. localStorage — компроміс:
-// лише цей браузер, лише цей пристрій, може бути вимкнений (приватний режим) або переповнений.
-// Тому все в try/catch, а без сховища чат просто працює як раніше.
+// Why not on the server? Without login there is no "whose" chat. localStorage is a compromise:
+// only this browser, only this device, may be disabled (private mode) or full.
+// So everything is in try/catch, and without storage the chat just works as before.
 //
-// Правила, які легко забути:
-//   • зберігаємо НЕ на кожен чанк (десятки записів за секунду), а коли status став ready/error;
-//   • формат з версією { v, messages } — щоб наступна версія застосунку змогла мігрувати старі дані;
-//   • прочитане зі сховища — недовірені дані (їх міг змінити будь-який скрипт або старий формат):
-//     перевіряємо форму, а сервер однаково валідує історію (parseUiMessages).
+// Rules that are easy to forget:
+//   • save NOT on every chunk (dozens of writes per second), but when status becomes ready/error;
+//   • a versioned format { v, messages } — so the next app version can migrate old data;
+//   • what's read from storage is untrusted data (any script or an old format could have changed it):
+//     we check the shape, and the server validates the history anyway (parseUiMessages).
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { ChatStatus, UIMessage } from "ai";
 
 const VERSION = 1;
-const MAX_STORED = 100; // останні N повідомлень: localStorage має ~5 МБ на домен
+const MAX_STORED = 100; // the last N messages: localStorage has ~5 MB per domain
 
 type Stored = { v: number; savedAt: string; messages: unknown };
 
@@ -32,8 +32,8 @@ export function usePersistedMessages<M extends UIMessage>({
 }) {
   const restored = useRef(false);
 
-  // Відновлення — один раз після гідратації. На сервері localStorage немає, тож первинний HTML
-  // завжди «порожній чат», а layout-ефект підставляє збережене до першого малювання.
+  // Restore — once after hydration. There's no localStorage on the server, so the initial HTML
+  // is always an "empty chat", and a layout effect fills in the saved one before the first paint.
   useLayoutEffect(() => {
     if (restored.current) return;
     restored.current = true;
@@ -43,7 +43,7 @@ export function usePersistedMessages<M extends UIMessage>({
 
   useEffect(() => {
     if (!restored.current) return;
-    if (status === "submitted" || status === "streaming") return; // не пишемо посеред стріму
+    if (status === "submitted" || status === "streaming") return; // don't write mid-stream
     save(key, messages);
   }, [key, messages, status]);
 }
@@ -54,11 +54,11 @@ function load<M extends UIMessage>(key: string): M[] | null {
     if (!raw) return null;
     return migrate<M>(JSON.parse(raw) as Stored);
   } catch {
-    return null; // зіпсований JSON — починаємо з чистого чату, а не падаємо
+    return null; // corrupted JSON — start with a clean chat instead of crashing
   }
 }
 
-/** Точка розширення: коли зміниться формат, тут перетворюємо v1 → v2 замість того, щоб губити історію. */
+/** Extension point: when the format changes, convert v1 → v2 here instead of losing history. */
 function migrate<M extends UIMessage>(data: Stored): M[] | null {
   if (data?.v !== VERSION || !Array.isArray(data.messages)) return null;
   return data.messages.filter(isMessageShape) as M[];
@@ -88,6 +88,6 @@ function save(key: string, messages: UIMessage[]) {
     };
     localStorage.setItem(key, JSON.stringify(data));
   } catch {
-    // QuotaExceededError або сховище вимкнене — чат працює й без збереження.
+    // QuotaExceededError or storage disabled — the chat works without persistence.
   }
 }

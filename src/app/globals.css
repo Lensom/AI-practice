@@ -25,7 +25,7 @@ body {
   font-family: Arial, Helvetica, sans-serif;
 }
 
-/* ── Тема 6: Markdown у відповідях моделі (src/components/ai/markdown.tsx) ── */
+/* ── Topic 6: Markdown in model answers (src/components/ai/markdown.tsx) ── */
 .md {
   font-size: 0.875rem;
   line-height: 1.65;
@@ -59,9 +59,9 @@ body {
   color: #d4d4d8; background: #3f3f46; opacity: 0; transition: opacity 0.15s;
 }
 .md-code:hover .md-code-copy, .md-code-copy:focus-visible { opacity: 1; }
-@media (hover: none) { .md-code-copy { opacity: 1; } } /* на телефоні наведення немає */
+@media (hover: none) { .md-code-copy { opacity: 1; } } /* phones have no hover */
 
-/* Каретка в кінці тексту, що стрімиться: видно, що відповідь ще «пишеться». */
+/* Caret at the end of streaming text: shows that the answer is still being "written". */
 .md-streaming > :last-child::after {
   content: "▍"; margin-left: 1px; animation: md-caret 1s steps(1) infinite;
 }

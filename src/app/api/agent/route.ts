@@ -1,12 +1,12 @@
-// POST /api/agent — Тема 5, крок 3: ToolLoopAgent зі СТРІМІНГОМ для сторінки /agent (useChat).
+// POST /api/agent — Topic 5, step 3: ToolLoopAgent with STREAMING for the /agent page (useChat).
 //
-// Порівняно з /api/chat/tools (Тема 4) змінилось небагато, і це головна думка:
+// Compared to /api/chat/tools (Topic 4) little has changed, and that's the main point:
 //   streamText({ model, tools, stopWhen, ... })  →  agent.stream({ messages })
-// Уся конфігурація циклу (tools, stopWhen, prepareStep, toolChoice) живе в агенті (lib/agent.ts),
-// а роут відповідає лише за HTTP: ліміти, валідацію, облік токенів, формат відповіді.
+// All loop configuration (tools, stopWhen, prepareStep, toolChoice) lives in the agent (lib/agent.ts),
+// and the route is only responsible for HTTP: limits, validation, token accounting, response format.
 //
-// Нове тут: metadata після КОЖНОГО кроку (stepStats) — щоб UI показував токени й
-// «примусовість» кроку ще під час роботи агента, а не лише в кінці.
+// New here: metadata after EVERY step (stepStats) — so the UI shows tokens and
+// whether a step was forced while the agent is still running, not only at the end.
 import { convertToModelMessages, toUIMessageStream, type UIMessage } from "ai";
 import {
   classifyAiError,
@@ -28,12 +28,12 @@ import { checkLimits, getClientId, recordTokens } from "@/lib/rate-limit";
 import { limitExceededResponse } from "@/lib/rate-limit-response";
 
 export async function POST(request: Request) {
-  // 1. Ліміти.
+  // 1. Limits.
   const clientId = getClientId(request);
   const limit = checkLimits(clientId);
   if (!limit.ok) return limitExceededResponse(limit);
 
-  // 2. Валідація.
+  // 2. Validation.
   let body: unknown;
   try {
     body = await request.json();
@@ -44,18 +44,18 @@ export async function POST(request: Request) {
   if (!parsed.ok) return Response.json({ error: parsed.error }, { status: 422 });
   const { kept, historyTrimmed } = parsed;
 
-  // 3. Стан одного запуску — у замиканні роуту, НЕ в агенті (агент спільний для всіх запитів).
+  // 3. Per-run state — in the route's closure, NOT in the agent (the agent is shared by all requests).
   let startError: unknown;
-  const steps: StepSummary[] = []; // завершені кроки, зібрані з частин стріму
-  let current: StepSummary["toolCalls"][number][] = []; // tool-calls поточного кроку
+  const steps: StepSummary[] = []; // finished steps, assembled from stream parts
+  let current: StepSummary["toolCalls"][number][] = []; // tool calls of the current step
   const stepStats: AgentStepStat[] = [];
 
-  // 4. Запуск. agent.stream — async: повертає результат зі стрімом (як streamText).
+  // 4. Run. agent.stream is async: it returns a result with a stream (like streamText).
   const result = await agent.stream({
     messages: await convertToModelMessages(toUiMessages(kept)),
     abortSignal: request.signal,
     timeout: { firstChunkMs: 30_000, chunkMs: 15_000, toolMs: 8_000, totalMs: 120_000 },
-    // Облік ПОКРОКОВО: abort на кроці 4 — кроки 0–3 вже записані. Не треба onAbort/recordOnce.
+    // Accounting PER STEP: abort on step 4 — steps 0–3 are already recorded. No need for onAbort/recordOnce.
     onStepEnd: ({ usage }) => recordTokens(clientId, usage.totalTokens ?? 0),
   });
 
@@ -65,14 +65,14 @@ export async function POST(request: Request) {
     ...extra,
   });
 
-  // 5. → UI Message Stream. messageMetadata бачить КОЖНУ частину стріму по черзі.
+  // 5. → UI Message Stream. messageMetadata sees EVERY stream part in turn.
   const uiStream = toUIMessageStream<AgentTools, AgentUIMessage>({
     stream: result.stream,
     onError: (error) => {
-      startError ??= error; // для respondWithUiStream: помилка до першого чанка → JSON зі статусом
+      startError ??= error; // for respondWithUiStream: error before the first chunk → JSON with a status
       return classifyAiError(error).error;
     },
-    redactToolErrors: false, // як у Темі 4: тексти помилок наших tools уже безпечні
+    redactToolErrors: false, // as in Topic 4: error texts of our tools are already safe
     messageMetadata: ({ part }) => {
       if (part.type === "start") return metadata();
 
@@ -82,7 +82,7 @@ export async function POST(request: Request) {
       }
 
       if (part.type === "finish-step") {
-        // Та сама чиста функція, що й у prepareStep: «чи був цей крок примусовим фіналом?»
+        // The same pure function as in prepareStep: "was this step a forced final?"
         const forced = forceFinalReason(steps.length, steps);
         steps.push({ usage: part.usage, toolCalls: current });
         current = [];
@@ -91,7 +91,7 @@ export async function POST(request: Request) {
           cachedTokens: part.usage.inputTokenDetails.cacheReadTokens ?? 0,
           forced,
         });
-        // Знімок масиву цілком: на клієнті metadata зливається, тож новий знімок покриває старий.
+        // A snapshot of the whole array: metadata is merged on the client, so a new snapshot replaces the old one.
         return metadata({ stepStats: [...stepStats] });
       }
 
@@ -99,7 +99,7 @@ export async function POST(request: Request) {
         return metadata({
           stepStats: [...stepStats],
           finishReason: part.finishReason,
-          // Тема 5: чому зупинився ЦИКЛ, а не лише останній виклик моделі.
+          // Topic 5: why the LOOP stopped, not just the last model call.
           stoppedBy: part.stoppedBy,
           usage: {
             inputTokens: part.totalUsage.inputTokens,
@@ -111,7 +111,7 @@ export async function POST(request: Request) {
     },
   });
 
-  // 6–7. Як у Темі 4: перший змістовний чанк — tool-input-start (агент завжди починає з tool).
+  // 6–7. As in Topic 4: the first meaningful chunk is tool-input-start (the agent always starts with a tool).
   return respondWithUiStream(uiStream, {
     signal: request.signal,
     getStartError: () => startError,
@@ -120,11 +120,11 @@ export async function POST(request: Request) {
 }
 
 /**
- * Агент відповідає НЕ текстом, а викликом finalAnswer. parseUiMessages (Тема 4) викидає всі
- * tool-частини з історії — і модель не побачила б власних минулих відповідей.
- * Тому перед валідацією перетворюємо tool-finalAnswer → text з полем answer.
- * Безпека не гірша, ніж була: клієнт і так може надіслати будь-який «текст асистента»,
- * а сирих результатів інших tools (де міг би бути підроблений «вихід сервера») ми не пропускаємо.
+ * The agent answers NOT with text but with a finalAnswer call. parseUiMessages (Topic 4) drops all
+ * tool parts from history — and the model would not see its own past answers.
+ * So before validation we turn tool-finalAnswer → text with the answer field.
+ * Security is no worse than before: the client can already send any "assistant text",
+ * and we don't let through raw results of other tools (where a forged "server output" could hide).
  */
 function finalAnswersToText(body: unknown): unknown {
   const messages = (body as { messages?: unknown } | null)?.messages;

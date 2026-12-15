@@ -1,8 +1,8 @@
 "use client";
-// Тема 8 — сторінка-лабораторія: шлемо запити з однаковим/зламаним префіксом і дивимось,
-// скільки input-токенів прочитано з кешу і як змінюється TTFT.
+// Topic 8 — a lab page: send requests with a stable/broken prefix and watch
+// how many input tokens are read from cache and how TTFT changes.
 //
-// З prompt-cache.ts беремо лише ТИПИ: сам модуль серверний (тягне @google/genai).
+// We take only TYPES from prompt-cache.ts: the module itself is server-side (pulls in @google/genai).
 import { useEffect, useState } from "react";
 import type { CacheRunResult } from "@/lib/prompt-cache";
 
@@ -67,7 +67,7 @@ export default function CacheLab() {
   const askImplicit = async (mode: "stable" | "broken", q: string) =>
     addRow(mode, q, await postJson<CacheRunResult & { model: string }>("/api/cache/implicit", { question: q, mode }));
 
-  /** Серія: 3 РІЗНІ питання поспіль. Префікс той самий → з 2-го запиту очікуємо cacheRead > 0. */
+  /** Series: 3 DIFFERENT questions in a row. Same prefix → from the 2nd request we expect cacheRead > 0. */
   const series = (mode: "stable" | "broken") =>
     run(`Серія ${mode}`, async () => {
       for (const q of QUESTIONS.slice(0, 3)) await askImplicit(mode, q);
@@ -263,7 +263,7 @@ function ResultsTable({ rows, onClear }: { rows: Row[]; onClear: () => void }) {
   );
 }
 
-/** Поточний час, що оновлюється з інтервалом (для зворотного відліку TTL); null — не тікати. */
+/** Current time, refreshed on an interval (for the TTL countdown); null — don't tick. */
 function useNow(intervalMs: number | null): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {

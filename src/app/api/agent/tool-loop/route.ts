@@ -1,7 +1,7 @@
-// POST /api/agent/tool-loop — Тема 5, крок 2: той самий агент через ToolLoopAgent.
-// Тіло й формат траси — як у /api/agent/manual, щоб порівнювати один до одного.
-// Відмінності у відповіді: answer — структурований (finalAnswer), плюс stoppedBy від SDK,
-// endedBy (наша інтерпретація) і steps[].forced (чому крок був примусовим фіналом).
+// POST /api/agent/tool-loop — Topic 5, step 2: the same agent via ToolLoopAgent.
+// Body and trace format are the same as /api/agent/manual, for a one-to-one comparison.
+// Differences in the response: answer is structured (finalAnswer), plus stoppedBy from the SDK,
+// endedBy (our interpretation) and steps[].forced (why a step was a forced final).
 import { classifyAiError } from "@/lib/ai-sdk";
 import { runAgent } from "@/lib/agent";
 import { MAX_MESSAGE_CHARS } from "@/lib/chat";

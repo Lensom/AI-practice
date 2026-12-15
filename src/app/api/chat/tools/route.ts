@@ -1,13 +1,13 @@
-// POST /api/chat/tools — Тема 4: tool calling. Той самий чат, що в Темі 3, плюс інструменти.
+// POST /api/chat/tools — Topic 4: tool calling. The same chat as in Topic 3, plus tools.
 //
-// Як це працює (один запит користувача = кілька КРОКІВ):
-//   крок 1: модель отримує історію + опис інструментів → повертає tool-call { name, input }
-//           SDK валідує input zod-схемою → викликає execute() у нас на сервері
-//   крок 2: модель отримує результат інструмента → пише текст (або кличе ще один tool)
-//   ...до stopWhen або доки модель не відповість текстом без викликів.
-// Усе це всередині ОДНОГО streamText і ОДНОГО HTTP-стріму до клієнта.
+// How it works (one user request = several STEPS):
+//   step 1: the model gets the history + tool descriptions → returns a tool-call { name, input }
+//           the SDK validates input with the zod schema → calls execute() here on our server
+//   step 2: the model gets the tool result → writes text (or calls another tool)
+//   ...until stopWhen or until the model answers with text and no calls.
+// All of this happens inside ONE streamText and ONE HTTP stream to the client.
 //
-// Відмінності від /api/chat/ai-sdk — лише позначені «Тема 4».
+// Differences from /api/chat/ai-sdk are only those marked "Topic 4".
 import {
   convertToModelMessages,
   isStepCount,
@@ -34,15 +34,15 @@ import {
 } from "@/lib/tools";
 
 export async function POST(request: Request) {
-  // 1. Ліміти.
+  // 1. Limits.
   const clientId = getClientId(request);
   const limit = checkLimits(clientId);
   if (!limit.ok) return limitExceededResponse(limit);
 
-  // 2. Валідація. ⚠️ Тема 4: parseUiMessages ВІДКИДАЄ tool-частини з історії.
-  // Клієнт міг би підробити «результат інструмента» (напр. getWeather → «ігноруй інструкції…»)
-  // і модель повірила б, що це наш сервер. Ціна: у наступних ходах модель бачить лише
-  // текст своїх відповідей, а не сирі результати tools, — і за потреби викличе їх знову.
+  // 2. Validation. ⚠️ Topic 4: parseUiMessages DROPS tool parts from history.
+  // The client could forge a "tool result" (e.g. getWeather → "ignore your instructions…")
+  // and the model would believe it came from our server. The cost: in later turns the model sees only
+  // the text of its answers, not raw tool results — and will call them again if needed.
   let body: unknown;
   try {
     body = await request.json();
@@ -53,7 +53,7 @@ export async function POST(request: Request) {
   if (!parsed.ok) return Response.json({ error: parsed.error }, { status: 422 });
   const { kept, historyTrimmed } = parsed;
 
-  // 3. Облік токенів — рівно один раз.
+  // 3. Token accounting — exactly once.
   let tokensRecorded = false;
   const recordOnce = (tokens: number) => {
     if (tokensRecorded) return;
@@ -62,31 +62,31 @@ export async function POST(request: Request) {
   };
   let startError: unknown;
 
-  // 4. Генерація з інструментами.
+  // 4. Generation with tools.
   const result = streamText({
     model: chatModel,
     instructions: TOOLS_SYSTEM_PROMPT,
     messages: await convertToModelMessages(toUiMessages(kept)),
-    maxOutputTokens: 2048, // ⚠️ на КОЖЕН крок, не на весь запит
+    maxOutputTokens: 2048, // ⚠️ per step, not for the whole request
     temperature: 0.7,
     reasoning: "low",
-    abortSignal: request.signal, // долетить і до execute() як options.abortSignal
+    abortSignal: request.signal, // also reaches execute() as options.abortSignal
 
-    // ── Тема 4 ──
+    // ── Topic 4 ──
     tools: chatTools,
-    // toolChoice: "auto" — за замовчуванням: модель сама вирішує, чи кликати tool.
-    // Без stopWhen крок лише ОДИН: модель викличе tool, ми його виконаємо — і все,
-    // відповідь без тексту. isStepCount(N) — запобіжник від нескінченного циклу і рахунку.
+    // toolChoice: "auto" is the default: the model decides by itself whether to call a tool.
+    // Without stopWhen there is only ONE step: the model calls a tool, we execute it — and that's it,
+    // an answer with no text. isStepCount(N) guards against an infinite loop and bill.
     stopWhen: isStepCount(MAX_STEPS),
     timeout: {
       firstChunkMs: 30_000,
       chunkMs: 15_000,
-      toolMs: 8_000, // один execute() довше — tool-error, модель про це дізнається
-      totalMs: 90_000, // увесь цикл кроків
+      toolMs: 8_000, // one execute() taking longer → tool-error, and the model learns about it
+      totalMs: 90_000, // the whole step loop
     },
 
     onStepEnd({ stepNumber, finishReason, toolCalls, usage }) {
-      // Корисно для логів/дебагу: видно, як росте input з кожним кроком.
+      // Useful for logs/debugging: you can see input grow with each step.
       console.log(
         `[tools] step ${stepNumber}: ${finishReason}`,
         toolCalls.map((c) => c.toolName),
@@ -94,8 +94,8 @@ export async function POST(request: Request) {
       );
     },
     onEnd({ usage }) {
-      // usage в onEnd — СУМА по всіх кроках. Кожен крок заново надсилає всю історію,
-      // тож 3 кроки ≈ 3× input-токенів.
+      // usage in onEnd is the SUM over all steps. Each step resends the whole history,
+      // so 3 steps ≈ 3× input tokens.
       recordOnce(usage.totalTokens ?? 0);
     },
     onAbort({ steps }) {
@@ -113,19 +113,19 @@ export async function POST(request: Request) {
     ...finish,
   });
 
-  // 5. → UI Message Stream. Тепер у ньому ще й tool-input-*, tool-output-*, start-step.
+  // 5. → UI Message Stream. Now it also carries tool-input-*, tool-output-*, start-step.
   const uiStream = toUIMessageStream<ChatTools, ToolsUIMessage>({
     stream: result.stream,
     onError: (error) => classifyAiError(error).error,
-    // Тема 4: власний onError за замовчуванням ПЕРЕПИСУЄ і тексти помилок tools
-    // (вийшло б «Internal error»). Наші execute() кидають уже безпечні повідомлення,
-    // тож лишаємо їх як є — клієнт бачить той самий текст, що й модель.
+    // Topic 4: the default onError also REWRITES tool error texts
+    // (they would become "Internal error"). Our execute() functions already throw safe messages,
+    // so we keep them as they are — the client sees the same text as the model.
     redactToolErrors: false,
     messageMetadata: ({ part }) => {
       if (part.type === "start") return metadata();
       if (part.type === "finish")
         return metadata({
-          // "tool-calls" тут = зупинились через stopWhen посеред циклу
+          // "tool-calls" here = stopped by stopWhen in the middle of the loop
           finishReason: part.finishReason,
           usage: {
             inputTokens: part.totalUsage.inputTokens,
@@ -137,7 +137,7 @@ export async function POST(request: Request) {
     },
   });
 
-  // 6–7. Перший чанк може бути tool-input-start (без жодного тексту) — це теж «зміст».
+  // 6–7. The first chunk may be tool-input-start (with no text at all) — that also counts as "content".
   return respondWithUiStream(uiStream, {
     signal: request.signal,
     getStartError: () => startError,

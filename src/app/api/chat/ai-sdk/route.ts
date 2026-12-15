@@ -1,13 +1,13 @@
-// POST /api/chat/ai-sdk — Тема 3: та сама розмова, але на Vercel AI SDK (streamText + useChat).
+// POST /api/chat/ai-sdk — Topic 3: the same conversation, but on the Vercel AI SDK (streamText + useChat).
 //
-// Порівняйте з /api/chat/stream (Тема 2): там ми вручну писали SSE, таймери, буфер,
-// а тут це робить SDK. Наша частина — те, чого SDK не робить: ліміти, валідація,
-// обрізка історії, системний промпт на сервері, правильні HTTP-статуси.
+// Compare with /api/chat/stream (Topic 2): there we wrote SSE, timers and the buffer by hand,
+// here the SDK does it. Our part is what the SDK doesn't do: limits, validation,
+// history trimming, the system prompt on the server, correct HTTP statuses.
 //
-// Тіло — як шле useChat (DefaultChatTransport): { id, messages: UIMessage[], trigger, messageId }.
-// Відповідь:
-//   • помилка до старту → звичайний JSON з правильним статусом (429/422/400/5xx);
-//   • інакше 200 + UI Message Stream (SSE): start → text-delta… → finish → [DONE].
+// Body — as sent by useChat (DefaultChatTransport): { id, messages: UIMessage[], trigger, messageId }.
+// Response:
+//   • error before start → plain JSON with the correct status (429/422/400/5xx);
+//   • otherwise 200 + UI Message Stream (SSE): start → text-delta… → finish → [DONE].
 import {
   convertToModelMessages,
   streamText,
@@ -29,12 +29,12 @@ import { checkLimits, getClientId, recordTokens } from "@/lib/rate-limit";
 import { limitExceededResponse } from "@/lib/rate-limit-response";
 
 export async function POST(request: Request) {
-  // 1. Ліміти — до всього, як і раніше.
+  // 1. Limits — before anything else, as before.
   const clientId = getClientId(request);
   const limit = checkLimits(clientId);
   if (!limit.ok) return limitExceededResponse(limit);
 
-  // 2. Парсинг і валідація UIMessage[] (білий список ролей і parts).
+  // 2. Parsing and validating UIMessage[] (allowlist of roles and parts).
   let body: unknown;
   try {
     body = await request.json();
@@ -46,35 +46,35 @@ export async function POST(request: Request) {
     return Response.json({ error: parsed.error }, { status: 422 });
   const { kept, historyTrimmed } = parsed;
 
-  // 3. Облік токенів. onEnd — успіх; onAbort — стоп/таймаут; onError — збій.
-  // Рахуємо рівно один раз, що б не сталося.
+  // 3. Token accounting. onEnd — success; onAbort — stop/timeout; onError — failure.
+  // We count exactly once, whatever happens.
   let tokensRecorded = false;
   const recordOnce = (tokens: number) => {
     if (tokensRecorded) return;
     tokensRecorded = true;
     recordTokens(clientId, tokens);
   };
-  let startError: unknown; // сира помилка — щоб на старті дати їй правильний HTTP-статус
+  let startError: unknown; // the raw error — to give it the correct HTTP status at start
 
-  // 4. Генерація. streamText НЕ треба await-ити і він НЕ кидає — повертає об'єкт одразу.
+  // 4. Generation. streamText must NOT be awaited and it does NOT throw — it returns an object immediately.
   const result = streamText({
     model: chatModel,
-    instructions: SYSTEM_PROMPT, // лише з сервера (у v7 це `instructions`, раніше `system`)
+    instructions: SYSTEM_PROMPT, // from the server only (in v7 it's `instructions`, formerly `system`)
     messages: await convertToModelMessages(toUiMessages(kept)),
     maxOutputTokens: 2048,
     temperature: 0.7,
-    reasoning: "low", // провайдер-незалежний аналог thinkingConfig.thinkingLevel
-    // Те, що в Темі 2 було двома setTimeout + resetIdleTimer:
+    reasoning: "low", // provider-independent analogue of thinkingConfig.thinkingLevel
+    // What in Topic 2 was two setTimeouts + resetIdleTimer:
     timeout: { firstChunkMs: 30_000, chunkMs: 15_000 },
-    // Клієнт пішов (вкладка, «Стоп») → скасовуємо запит до моделі.
+    // The client left (tab closed, "Stop") → cancel the model request.
     abortSignal: request.signal,
-    // maxRetries: 2 — за замовчуванням: SDK сам повторює збій на старті.
+    // maxRetries: 2 — the default: the SDK retries a failure at start by itself.
 
     onEnd({ usage }) {
       recordOnce(usage.totalTokens ?? 0);
     },
     onAbort({ steps }) {
-      // ⚠️ Неповний крок, що обірвався, сюди не потрапляє — та сама неточність, що в Темі 2.
+      // ⚠️ An incomplete step that was cut off doesn't end up here — the same inaccuracy as in Topic 2.
       recordOnce(steps.reduce((sum, s) => sum + (s.usage.totalTokens ?? 0), 0));
     },
     onError({ error }) {
@@ -89,12 +89,12 @@ export async function POST(request: Request) {
     ...finish,
   });
 
-  // 5. streamText → UI Message Stream (формат, який розуміє useChat).
+  // 5. streamText → UI Message Stream (the format useChat understands).
   const uiStream = toUIMessageStream<ToolSet, AppUIMessage>({
     stream: result.stream,
-    // Без onError клієнт отримає "An error occurred." — безпечно, але неінформативно.
+    // Without onError the client gets "An error occurred." — safe, but uninformative.
     onError: (error) => classifyAiError(error).error,
-    // Метадані: на старті — модель і обрізку історії, у фіналі — ще й usage.
+    // Metadata: at start — the model and history trimming, at the end — usage too.
     messageMetadata: ({ part }) => {
       if (part.type === "start") return metadata();
       if (part.type === "finish")
@@ -110,8 +110,8 @@ export async function POST(request: Request) {
     },
   });
 
-  // 6–7. Чекаємо першого змістовного чанка ДО відправки заголовків:
-  // помилка старту → JSON з правильним статусом; пішов текст → 200 + стрім.
+  // 6–7. Wait for the first meaningful chunk BEFORE sending headers:
+  // start error → JSON with the correct status; text started → 200 + stream.
   return respondWithUiStream(uiStream, {
     signal: request.signal,
     getStartError: () => startError,

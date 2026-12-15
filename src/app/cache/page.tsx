@@ -1,4 +1,4 @@
-// Тема 8: лабораторія prompt caching — implicit vs explicit, стабільний vs зламаний префікс.
+// Topic 8: prompt caching lab — implicit vs explicit, stable vs broken prefix.
 import CacheLab from "./cache-lab";
 
 export default function CachePage() {

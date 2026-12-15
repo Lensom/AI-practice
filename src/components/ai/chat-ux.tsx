@@ -1,7 +1,7 @@
 "use client";
 
-// Тема 6 — дрібні UX-компоненти чату: дії над повідомленням, бейджі стану, редагування,
-// живий регіон для екранних читалок, кнопка «↓ Нове», залишок лімітів.
+// Topic 6 — small chat UX components: message actions, state badges, editing,
+// a live region for screen readers, a "↓ New" button, remaining limits.
 import type { ChatStatus } from "ai";
 import { useState, type KeyboardEvent } from "react";
 import type { ChatMetadata } from "@/lib/ai-sdk";
@@ -11,7 +11,7 @@ import { CopyButton } from "./markdown";
 const btn =
   "rounded-md px-2 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-40 dark:hover:bg-zinc-900 dark:hover:text-zinc-200";
 
-/** Рядок дій під відповіддю асистента. Показуємо ПІСЛЯ стріму: кнопки, що з'являються й зникають на кожен чанк, лише заважають. */
+/** Action row under an assistant answer. Shown AFTER the stream: buttons that appear and vanish on every chunk only get in the way. */
 export function AssistantActions({
   getText,
   feedback,
@@ -21,7 +21,7 @@ export function AssistantActions({
   getText: () => string;
   feedback?: Rating;
   onFeedback: (rating: Rating) => void;
-  /** Лише для останньої відповіді: regenerate замінює саме її. */
+  /** Only for the last answer: regenerate replaces exactly that one. */
   onRegenerate?: () => void;
 }) {
   return (
@@ -49,7 +49,7 @@ export function AssistantActions({
   );
 }
 
-/** Чому відповідь неповна. Різні причини — різний текст: «ви зупинили» ≠ «щось зламалось». */
+/** Why the answer is incomplete. Different reasons — different text: "you stopped it" ≠ "something broke". */
 export function StateBadge({
   state,
   onRetry,
@@ -77,7 +77,7 @@ export function StateBadge({
   );
 }
 
-/** Повідомлення користувача з редагуванням. Збереження = нова гілка розмови з цього місця. */
+/** A user message with editing. Saving = a new branch of the conversation from this point. */
 export function EditableUserMessage({
   text,
   disabled,
@@ -101,7 +101,7 @@ export function EditableUserMessage({
           type="button"
           onClick={() => setDraft(text)}
           disabled={disabled}
-          // Видно при наведенні або фокусі з клавіатури — не захаращує стрічку.
+          // Visible on hover or keyboard focus — doesn't clutter the feed.
           className={`${btn} opacity-0 group-hover:opacity-100 focus-visible:opacity-100`}
         >
           ✎ Редагувати
@@ -152,8 +152,8 @@ export function EditableUserMessage({
 }
 
 /**
- * Для екранних читалок. НЕ робимо aria-live саму стрічку повідомлень: читалка озвучувала б
- * кожен чанк. Озвучуємо лише переходи стану — «відповідає», «готово», «помилка».
+ * For screen readers. We do NOT make the message feed itself aria-live: the reader would announce
+ * every chunk. We announce only state transitions — "answering", "done", "error".
  */
 export function LiveRegion({ status, hasMessages }: { status: ChatStatus; hasMessages: boolean }) {
   const text =
@@ -173,7 +173,7 @@ export function LiveRegion({ status, hasMessages }: { status: ChatStatus; hasMes
   );
 }
 
-/** З'являється, лише коли користувач прокрутив угору І за цей час прийшло щось нове. */
+/** Appears only when the user has scrolled up AND something new arrived in the meantime. */
 export function NewContentButton({ visible, onClick }: { visible: boolean; onClick: () => void }) {
   if (!visible) return null;
   return (
@@ -187,7 +187,7 @@ export function NewContentButton({ visible, onClick }: { visible: boolean; onCli
   );
 }
 
-/** Ліміт видно ДО того, як упрешся в 429. */
+/** The limit is visible BEFORE you hit a 429. */
 export function RemainingBadge({ remaining }: { remaining: number | null }) {
   if (remaining === null) return null;
   const low = remaining <= 2;

@@ -1,19 +1,19 @@
-// POST /api/feedback — Тема 6: 👍/👎 від користувача.
+// POST /api/feedback — Topic 6: 👍/👎 from the user.
 //
-// Відгук — не ввічливість, а ДАНІ: з 👎 збирають набір «поганих» прикладів для evals
-// (перевіряти, що нова версія промпту/моделі не гірша). Тому разом з оцінкою приходять
-// prompt і response: історію ми на сервері не зберігаємо, і без них «👎 на msg_123» — порожній звук.
+// Feedback is not politeness but DATA: 👎 answers are collected into a set of "bad" examples for evals
+// (checking that a new prompt/model version is not worse). That's why the rating comes with
+// prompt and response: we don't store history on the server, and without them "👎 on msg_123" means nothing.
 //
-// Тут — лише валідований рядок у лог. У продакшні: таблиця feedback (userId, messageId, rating,
-// prompt, response, model, traceId) — і обов'язково з урахуванням приватності: це тексти користувачів.
+// Here it's just a validated log line. In production: a feedback table (userId, messageId, rating,
+// prompt, response, model, traceId) — and privacy must be considered: these are users' texts.
 import { checkLimits, getClientId } from "@/lib/rate-limit";
 import { limitExceededResponse } from "@/lib/rate-limit-response";
 
 const MAX_TEXT = 8_000;
 
 export async function POST(request: Request) {
-  // Ліміт потрібен (інакше це безкоштовний спосіб засмітити логи), але ОКРЕМИЙ лічильник:
-  // клік 👍 не має з'їдати запити до моделі в тій самій хвилині.
+  // A limit is needed (otherwise it's a free way to flood the logs), but a SEPARATE counter:
+  // a 👍 click must not eat model requests within the same minute.
   const limit = checkLimits(`feedback:${getClientId(request)}`);
   if (!limit.ok) return limitExceededResponse(limit);
 
@@ -36,7 +36,7 @@ export async function POST(request: Request) {
   )
     return Response.json({ error: "Invalid feedback" }, { status: 422 });
 
-  // Один JSON на рядок — такий лог легко зібрати в датасет (jq, BigQuery, будь-що).
+  // One JSON per line — such a log is easy to turn into a dataset (jq, BigQuery, anything).
   console.log(
     "[feedback]",
     JSON.stringify({ at: new Date().toISOString(), messageId, rating, source, model, prompt, response }),

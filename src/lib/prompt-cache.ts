@@ -1,31 +1,31 @@
-// Тема 8 — Prompt caching: спільна логіка для /api/cache/* і сторінки /cache.
+// Topic 8 — Prompt caching: shared logic for /api/cache/* and the /cache page.
 //
-// Ідея кешу: провайдер зберігає обчислені стани (KV) для ПРЕФІКСА промпту. Наступний запит
-// з тим самим префіксом токен у токен їх не перераховує → дешевші вхідні токени й менший TTFT.
+// The idea of the cache: the provider stores computed states (KV) for the prompt PREFIX. The next request
+// with the same prefix, token for token, doesn't recompute them → cheaper input tokens and lower TTFT.
 //
-//   [system: довідник ~6k токенів]  [питання користувача]
-//    ─────── стабільний префікс ───  ── змінний хвіст ──
+//   [system: handbook ~6k tokens]  [user question]
+//    ──────── stable prefix ─────  ─ variable tail ─
 //
-// Gemini має два режими:
-//   • implicit — увімкнений завжди, від ~4096 токенів префікса (Gemini 3), без гарантій;
-//   • explicit — ми самі створюємо об'єкт кешу з TTL (caches.create) і платимо за зберігання.
+// Gemini has two modes:
+//   • implicit — always on, from ~4096 prefix tokens (Gemini 3), no guarantees;
+//   • explicit — we create a cache object with a TTL ourselves (caches.create) and pay for storage.
 import type { GoogleLanguageModelOptions } from "@ai-sdk/google";
 import { streamText, type LanguageModel, type LanguageModelUsage } from "ai";
 
 /**
- * Модель для демо кешу — окремо від GEMINI_MODEL чату. Підтримка кешу залежить від моделі:
- *   • explicit — лише моделі з supportedActions ∋ "createCachedContent" (models.list);
- *   • implicit — у нашому замірі gemini-3.5-flash давав ~90% cacheRead з другого запиту,
- *     а gemini-3.5-flash-lite — 0 на ідентичних запитах.
- * Explicit-кеш прив'язаний до моделі: створений для A не працює з B.
+ * Model for the cache demo — separate from the chat's GEMINI_MODEL. Cache support depends on the model:
+ *   • explicit — only models with supportedActions ∋ "createCachedContent" (models.list);
+ *   • implicit — in our measurement gemini-3.5-flash gave ~90% cacheRead from the second request,
+ *     and gemini-3.5-flash-lite gave 0 on identical requests.
+ * An explicit cache is bound to the model: one created for A doesn't work with B.
  */
 export const CACHE_MODEL = process.env.CACHE_MODEL ?? "gemini-3.5-flash";
 
-// ─── 1. Великий СТАТИЧНИЙ контекст ───────────────────────────────────────────
+// ─── 1. A large STATIC context ───────────────────────────────────────────────
 //
-// Implicit-кеш вмикається лише на довгому префіксі, тож нам потрібен «документ» на кілька
-// тисяч токенів. Генеруємо його кодом, але ДЕТЕРМІНОВАНО: жодних Math.random() чи дат.
-// Якби рядок відрізнявся між запитами хоча б одним символом — кеш не спрацював би ніколи.
+// The implicit cache kicks in only on a long prefix, so we need a "document" of several
+// thousand tokens. We generate it in code, but DETERMINISTICALLY: no Math.random() or dates.
+// If the string differed between requests by even one character, the cache would never hit.
 
 const ORIGINS = ["Китай", "Індія", "Японія", "Шрі-Ланка", "Кенія", "Тайвань", "Непал", "В'єтнам"];
 const KINDS = ["зелений", "чорний", "улун", "білий", "пуер", "жовтий"];
@@ -36,7 +36,7 @@ const NAMES = [
   "Річковий пісок", "Бамбукова тінь", "Сонячний схил", "Бурштинова чаша", "Морозна квітка",
 ];
 
-/** Детермінований «псевдовипадок»: однаковий вхід → однаковий результат при кожному запуску. */
+/** Deterministic "pseudo-randomness": the same input → the same result on every run. */
 const pick = <T,>(arr: readonly T[], i: number, salt: number) => arr[(i * 7 + salt * 13) % arr.length];
 
 function catalogRow(i: number): string {
@@ -44,10 +44,10 @@ function catalogRow(i: number): string {
   const name = `${pick(NAMES, i, 1)} ${Math.floor(i / NAMES.length) + 1}`;
   const kind = pick(KINDS, i, 2);
   const origin = pick(ORIGINS, i, 3);
-  const price = 120 + ((i * 37) % 900); // грн за 100 г
-  const stock = (i * 53) % 41; // упаковок на складі; 0 = немає
+  const price = 120 + ((i * 37) % 900); // UAH per 100 g
+  const stock = (i * 53) % 41; // packs in stock; 0 = out of stock
   const temp = kind === "чорний" || kind === "пуер" ? 95 : kind === "улун" ? 90 : 80;
-  const steep = 2 + (i % 4); // хвилин
+  const steep = 2 + (i % 4); // minutes
   return `| ${sku} | ${name} | ${kind} | ${origin} | ${price} | ${stock} | ${temp}°C, ${steep} хв |`;
 }
 
@@ -64,8 +64,8 @@ const POLICIES = `## Правила магазину «Листок»
 6. Не вигадуй товарів, яких немає в каталозі. Якщо відповіді в довіднику немає — так і скажи.`;
 
 /**
- * System prompt — ПОВНІСТЮ статичний. Порядок навмисний:
- * роль → правила → каталог. Нічого змінного (дата, ім'я користувача) сюди не потрапляє.
+ * The system prompt is COMPLETELY static. The order is deliberate:
+ * role → rules → catalog. Nothing variable (date, user name) goes in here.
  */
 export const HANDBOOK_SYSTEM = `Ти — консультант чайного магазину «Листок». Відповідай українською, коротко, посилайся на SKU.
 Використовуй ЛИШЕ дані з довідника нижче.
@@ -78,30 +78,30 @@ ${POLICIES}
 ${CATALOG}`;
 
 /**
- * АНТИ-ПАТЕРН для демонстрації: змінне значення на ПОЧАТКУ system prompt.
- * Префікс розходиться вже на першому рядку → кешувати нічого, навіть 6k ідентичних токенів після нього.
+ * ANTI-PATTERN for the demo: a variable value at the START of the system prompt.
+ * The prefix diverges on the very first line → nothing can be cached, not even the 6k identical tokens after it.
  */
 export function brokenHandbookSystem(now = new Date()): string {
   return `Поточний час сервера: ${now.toISOString()}\n${HANDBOOK_SYSTEM}`;
 }
 
-// ─── 2. Метрики ──────────────────────────────────────────────────────────────
+// ─── 2. Metrics ──────────────────────────────────────────────────────────────
 
 export type CacheStats = {
   inputTokens: number;
-  /** Прочитано з кешу (у Gemini — usageMetadata.cachedContentTokenCount). */
+  /** Read from cache (in Gemini — usageMetadata.cachedContentTokenCount). */
   cacheReadTokens: number;
-  /** Оброблено «з нуля». */
+  /** Processed "from scratch". */
   noCacheTokens: number;
   outputTokens: number;
-  /** cacheRead / input, 0…1. Головна метрика кешу. */
+  /** cacheRead / input, 0…1. The key cache metric. */
   hitRate: number;
 };
 
 /**
- * AI SDK v7 нормалізує кеш-метрики всіх провайдерів у usage.inputTokenDetails.
- * cacheWriteTokens у Google завжди undefined: запис у implicit-кеш безкоштовний і невидимий,
- * а explicit-кеш створюється окремим викликом (caches.create), не в цьому запиті.
+ * AI SDK v7 normalizes cache metrics of all providers into usage.inputTokenDetails.
+ * cacheWriteTokens is always undefined for Google: writing to the implicit cache is free and invisible,
+ * and an explicit cache is created by a separate call (caches.create), not in this request.
  */
 export function cacheStats(usage: LanguageModelUsage): CacheStats {
   const inputTokens = usage.inputTokens ?? 0;
@@ -115,14 +115,14 @@ export function cacheStats(usage: LanguageModelUsage): CacheStats {
   };
 }
 
-// ─── 3. Реєстр explicit-кешів ────────────────────────────────────────────────
+// ─── 3. Explicit cache registry ──────────────────────────────────────────────
 //
-// Кеш — це серверний РЕСУРС на нашому API-ключі: він коштує грошей щогодини, поки живий,
-// і містить наші дані. Тому клієнт НЕ передає довільне ім'я кешу й НЕ задає TTL:
-//   • сервер пам'ятає, які кеші створив сам (реєстр нижче), і приймає лише їх;
-//   • TTL фіксований сервером;
-//   • кількість одночасних кешів обмежена — інакше будь-хто «назбирає» нам рахунок за storage.
-// (Реєстр у пам'яті процесу — навчальне спрощення; у продакшні — БД/Redis.)
+// A cache is a server-side RESOURCE on our API key: it costs money every hour while it lives,
+// and it contains our data. So the client does NOT pass an arbitrary cache name and does NOT set the TTL:
+//   • the server remembers which caches it created itself (the registry below) and accepts only those;
+//   • the TTL is fixed by the server;
+//   • the number of concurrent caches is limited — otherwise anyone could "run up" our storage bill.
+// (An in-process registry is a learning simplification; in production — a DB/Redis.)
 
 export const EXPLICIT_TTL_SECONDS = 300;
 export const MAX_ACTIVE_CACHES = 3;
@@ -141,7 +141,7 @@ export function registerCache(entry: CacheEntry): void {
   registry.set(entry.name, entry);
 }
 
-/** Лише кеш, який створили МИ і який ще живий. */
+/** Only a cache that WE created and that is still alive. */
 export function findCache(name: unknown): CacheEntry | null {
   if (typeof name !== "string") return null;
   return activeCaches().find((e) => e.name === name) ?? null;
@@ -151,7 +151,7 @@ export function forgetCache(name: string): void {
   registry.delete(name);
 }
 
-// ─── 4. Валідація питання ────────────────────────────────────────────────────
+// ─── 4. Question validation ──────────────────────────────────────────────────
 
 export const MAX_QUESTION_CHARS = 500;
 
@@ -163,18 +163,18 @@ export function parseQuestion(body: unknown): { ok: true; question: string } | {
   return { ok: true, question: q.trim() };
 }
 
-// ─── 5. Один запит із заміром ────────────────────────────────────────────────
+// ─── 5. One request with measurement ─────────────────────────────────────────
 
 export type CacheRunResult = CacheStats & {
   answer: string;
-  /** Time to first token: prefill довгого префікса — саме те, що кеш скорочує. */
+  /** Time to first token: prefill of the long prefix — exactly what the cache shortens. */
   ttftMs: number;
   totalMs: number;
 };
 
 /**
- * Стрімимо (а не generateText), щоб виміряти TTFT: момент першого текстового чанка.
- * Клієнту віддаємо JSON — тут нас цікавлять метрики, а не «друкування» відповіді.
+ * We stream (rather than generateText) to measure TTFT: the moment of the first text chunk.
+ * The client gets JSON — here we care about the metrics, not "typing out" the answer.
  */
 export async function runCacheRequest(options: {
   model: LanguageModel;
@@ -188,13 +188,13 @@ export async function runCacheRequest(options: {
   const result = streamText({
     ...options,
     maxOutputTokens: 512,
-    temperature: 0, // кеш на відповідь не впливає; 0 — щоб відповіді було легше порівнювати
-    // Мінімум «роздумів»: інакше TTFT міряв би час thinking, а не prefill, який скорочує кеш.
+    temperature: 0, // the cache doesn't affect the answer; 0 — so answers are easier to compare
+    // Minimal "thinking": otherwise TTFT would measure thinking time, not the prefill the cache shortens.
     reasoning: "minimal",
   });
   let answer = "";
-  // fullStream, а не textStream: streamText «ковтає» помилки в потік (error-частини),
-  // а нам треба кинути їх далі — роут перетворить на статус через classifyAiError.
+  // fullStream, not textStream: streamText "swallows" errors into the stream (error parts),
+  // and we need to rethrow them — the route turns them into a status via classifyAiError.
   for await (const part of result.fullStream) {
     if (part.type === "error") throw part.error;
     if (part.type !== "text-delta") continue;

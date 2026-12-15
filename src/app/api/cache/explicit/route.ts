@@ -1,16 +1,16 @@
-// /api/cache/explicit — Тема 8, крок 2: явний (explicit) кеш Gemini.
+// /api/cache/explicit — Topic 8, step 2: Gemini's explicit cache.
 //
-//   GET                                   → активні кеші, створені ЦИМ сервером
-//   POST { action: "create" }             → caches.create(довідник, TTL) → { name, expiresAt, cachedTokens }
-//   POST { action: "ask", name, question }→ запит з providerOptions.google.cachedContent = name
-//   POST { action: "delete", name }       → caches.delete (не чекаємо TTL — менше платимо за storage)
+//   GET                                   → active caches created by THIS server
+//   POST { action: "create" }             → caches.create(handbook, TTL) → { name, expiresAt, cachedTokens }
+//   POST { action: "ask", name, question }→ request with providerOptions.google.cachedContent = name
+//   POST { action: "delete", name }       → caches.delete (don't wait for TTL — pay less for storage)
 //
-// Відмінності від implicit:
-//   • кеш — окремий об'єкт на сервері Google з іменем cachedContents/…; живе до TTL і коштує
-//     грошей за кожну годину зберігання, навіть якщо ним ніхто не користується;
-//   • знижка ГАРАНТОВАНА (implicit — «як пощастить»);
-//   • system instruction (і tools, якби були) живуть УСЕРЕДИНІ кешу. У запиті їх передати
-//     вже не можна — Gemini поверне 400. Тому в "ask" немає instructions, лише prompt.
+// Differences from implicit:
+//   • the cache is a separate object on Google's side named cachedContents/…; it lives until TTL and
+//     costs money for every hour of storage, even if nobody uses it;
+//   • the discount is GUARANTEED (implicit is "if you're lucky");
+//   • the system instruction (and tools, if any) live INSIDE the cache. They can no longer be
+//     passed in the request — Gemini returns 400. That's why "ask" has no instructions, only prompt.
 import { ApiError } from "@google/genai";
 import { classifyAiError, google } from "@/lib/ai-sdk";
 import { getGemini, toErrorResponse } from "@/lib/gemini";
@@ -49,7 +49,7 @@ export async function POST(request: Request) {
 
   // ── create ────────────────────────────────────────────────────────────────
   if (action === "create") {
-    // Кожен живий кеш = щогодинний рахунок. Без ліміту кнопку можна натиснути 1000 разів.
+    // Every live cache = an hourly bill. Without a limit the button could be pressed 1000 times.
     if (activeCaches().length >= MAX_ACTIVE_CACHES)
       return Response.json(
         { error: `Already ${MAX_ACTIVE_CACHES} active caches — delete one or wait for TTL` },
@@ -61,7 +61,7 @@ export async function POST(request: Request) {
         config: {
           displayName: "listok-handbook",
           systemInstruction: HANDBOOK_SYSTEM,
-          // TTL задає СЕРВЕР, а не клієнт: від нього залежить вартість зберігання.
+          // TTL is set by the SERVER, not the client: storage cost depends on it.
           ttl: `${EXPLICIT_TTL_SECONDS}s`,
         },
       });
@@ -73,9 +73,9 @@ export async function POST(request: Request) {
         { headers },
       );
     } catch (err) {
-      // 400 — зазвичай вміст коротший за мінімум або модель без "createCachedContent".
-      // 404 з порожнім message — увесь API cachedContents недоступний для цього ключа
-      // (навіть caches.list → 404): обмеження тарифу/проєкту, а не нашого коду.
+      // 400 — usually the content is shorter than the minimum or the model lacks "createCachedContent".
+      // 404 with an empty message — the whole cachedContents API is unavailable for this key
+      // (even caches.list → 404): a tier/project restriction, not our code.
       if (err instanceof ApiError && (err.status === 400 || err.status === 404)) {
         console.error(`[cache] create failed ${err.status}:`, err.message);
         const error =
@@ -88,9 +88,9 @@ export async function POST(request: Request) {
     }
   }
 
-  // ── ask / delete: лише кеш, який створили МИ ──────────────────────────────
-  // Ім'я приходить від клієнта — це недовірений вхід. Без реєстру можна було б підставити
-  // будь-який cachedContents/… нашого ключа (чужий кеш з чужими даними) або видалити його.
+  // ── ask / delete: only a cache WE created ─────────────────────────────────
+  // The name comes from the client — untrusted input. Without the registry one could pass
+  // any cachedContents/… of our key (someone else's cache with their data) or delete it.
   const entry = findCache((body as { name?: unknown }).name);
 
   if (action === "ask") {
@@ -99,9 +99,9 @@ export async function POST(request: Request) {
     if (!parsed.ok) return Response.json({ error: parsed.error }, { status: 422, headers });
     try {
       const run = await runCacheRequest({
-        model: google(entry.model), // кеш прив'язаний до моделі: інша модель → 400
+        model: google(entry.model), // the cache is bound to the model: another model → 400
         prompt: parsed.question,
-        // НЕ передаємо instructions: system instruction уже в кеші.
+        // Do NOT pass instructions: the system instruction is already in the cache.
         providerOptions: { google: { cachedContent: entry.name } },
         abortSignal: request.signal,
       });
@@ -119,7 +119,7 @@ export async function POST(request: Request) {
     try {
       await getGemini().caches.delete({ name: entry.name });
     } catch (err) {
-      // 404 від Google = кеш уже зник (TTL) — для нас це той самий результат.
+      // 404 from Google = the cache is already gone (TTL) — same outcome for us.
       if (!(err instanceof ApiError && err.status === 404)) return toErrorResponse(err);
     }
     forgetCache(entry.name);

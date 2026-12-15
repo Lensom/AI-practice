@@ -1,4 +1,4 @@
-// Відповідь 429 — однакова для звичайного і стрімінгового роуту.
+// The 429 response — the same for regular and streaming routes.
 import type { LimitResult } from "./rate-limit";
 
 export function limitExceededResponse(

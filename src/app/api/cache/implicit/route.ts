@@ -1,14 +1,14 @@
-// POST /api/cache/implicit — Тема 8, крок 1: неявний (implicit) кеш Gemini.
-// Тіло: { "question": "...", "mode": "stable" | "broken" }.
+// POST /api/cache/implicit — Topic 8, step 1: Gemini's implicit cache.
+// Body: { "question": "...", "mode": "stable" | "broken" }.
 //
-//   stable — system prompt статичний → другий і наступні запити читають префікс із кешу;
-//   broken — на початку system поточний час → префікс щоразу інший → cacheRead ≈ 0.
+//   stable — the system prompt is static → the second and later requests read the prefix from cache;
+//   broken — the current time at the start of system → the prefix differs every time → cacheRead ≈ 0.
 //
-// Коду для кешу тут НЕМАЄ — і це головне: implicit-кеш вмикається сам, якщо промпт
-// правильно впорядкований (статичне спочатку, змінне в кінці) і достатньо довгий.
+// There is NO caching code here — and that's the point: the implicit cache turns on by itself if the prompt
+// is ordered correctly (static first, variable last) and is long enough.
 //
 //   curl -X POST localhost:3000/api/cache/implicit -H "content-type: application/json" \
-//     -d '{"question":"Скільки коштує T-042 і чи є він у наявності?","mode":"stable"}'
+//     -d '{"question":"How much is T-042 and is it in stock?","mode":"stable"}'
 import { classifyAiError, google } from "@/lib/ai-sdk";
 import { brokenHandbookSystem, CACHE_MODEL, HANDBOOK_SYSTEM, parseQuestion, runCacheRequest } from "@/lib/prompt-cache";
 import { checkLimits, getClientId, recordTokens } from "@/lib/rate-limit";
@@ -34,13 +34,13 @@ export async function POST(request: Request) {
   try {
     const run = await runCacheRequest({
       model: google(CACHE_MODEL),
-      // Префікс = instructions, хвіст = prompt. Питання — В КІНЦІ, тож різні питання
-      // ділять один і той самий закешований префікс.
+      // Prefix = instructions, tail = prompt. The question goes AT THE END, so different questions
+      // share one and the same cached prefix.
       instructions: mode === "stable" ? HANDBOOK_SYSTEM : brokenHandbookSystem(),
       prompt: parsed.question,
       abortSignal: request.signal,
     });
-    // Кешовані токени теж рахуємо в бюджет: вони дешевші, але не безкоштовні.
+    // Cached tokens count toward the budget too: they're cheaper, but not free.
     recordTokens(clientId, run.inputTokens + run.outputTokens);
     return Response.json(
       { mode, model: CACHE_MODEL, ...run },

@@ -1,4 +1,4 @@
-// Тема 5: агентний цикл — ToolLoopAgent + таймлайн кроків.
+// Topic 5: the agent loop — ToolLoopAgent + step timeline.
 import AgentChat from "./agent-chat";
 
 export default function AgentPage() {

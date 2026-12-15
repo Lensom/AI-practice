@@ -1,14 +1,14 @@
-// POST /api/chat — Тема 1: один запит до Gemini без стрімінгу.
+// POST /api/chat — Topic 1: a single non-streaming request to Gemini.
 //
-// Тіло запиту:
+// Request body:
 // {
-//   "messages": [{ "role": "user", "text": "Привіт" }, { "role": "model", "text": "..." }, ...]
+//   "messages": [{ "role": "user", "text": "Hi" }, { "role": "model", "text": "..." }, ...]
 // }
 //
-// API моделі stateless: історію діалогу клієнт щоразу надсилає повністю.
-// Усе, що приходить від клієнта, — недовірене: системний промпт живе лише на сервері,
-// довжина обмежена, частота запитів і токени — лімітовані на клієнта.
-// Спільна логіка (валідація, обрізка історії, конфіг) — у src/lib/chat.ts.
+// The model API is stateless: the client sends the full dialogue history every time.
+// Everything from the client is untrusted: the system prompt lives only on the server,
+// length is bounded, request rate and tokens are limited per client.
+// Shared logic (validation, history trimming, config) is in src/lib/chat.ts.
 import {
   GENERATION_CONFIG,
   parseChatRequest,
@@ -22,26 +22,26 @@ import { limitExceededResponse } from "@/lib/rate-limit-response";
 const TIMEOUT_MS = 30_000;
 
 export async function POST(request: Request) {
-  // 1. Ліміти — найпершими: відмова має бути дешевою, ще до парсингу тіла.
+  // 1. Limits first: a refusal must be cheap, even before parsing the body.
   const clientId = getClientId(request);
   const limit = checkLimits(clientId);
   if (!limit.ok) return limitExceededResponse(limit);
 
-  // 2. Парсинг і валідація
+  // 2. Parsing and validation
   const parsed = await parseChatRequest(request);
   if (!parsed.ok) return parsed.response;
 
   const { messages } = parsed;
   const kept = trimHistory(messages);
 
-  // 3. Виклик моделі
+  // 3. Model call
   try {
     const response = await getGemini().models.generateContent({
       model: GEMINI_MODEL,
       contents: toContents(kept),
       config: {
         ...GENERATION_CONFIG,
-        // Таймаут: якщо клієнт закрив з'єднання АБО минуло 30с — скасовуємо запит до моделі.
+        // Timeout: if the client closed the connection OR 30s passed — cancel the model request.
         abortSignal: AbortSignal.any([
           request.signal,
           AbortSignal.timeout(TIMEOUT_MS),
@@ -49,11 +49,11 @@ export async function POST(request: Request) {
       },
     });
 
-    // Платимо за токени навіть тоді, коли відповідь виявилась непридатною — тож рахуємо одразу.
+    // We pay for tokens even when the answer turned out unusable — so record them right away.
     const usage = response.usageMetadata;
     recordTokens(clientId, usage?.totalTokenCount ?? 0);
 
-    // Промпт заблоковано фільтрами ще до генерації
+    // The prompt was blocked by filters before generation
     const blockReason = response.promptFeedback?.blockReason;
     if (blockReason) {
       return Response.json(
@@ -65,7 +65,7 @@ export async function POST(request: Request) {
     const finishReason = response.candidates?.[0]?.finishReason;
     const text = response.text ?? "";
 
-    // Відповідь порожня (напр. зупинено через SAFETY) — це не 200 OK для UI
+    // Empty answer (e.g. stopped due to SAFETY) — that's not a 200 OK for the UI
     if (!text) {
       return Response.json(
         { error: "Model returned no text", finishReason },
@@ -76,9 +76,9 @@ export async function POST(request: Request) {
     return Response.json(
       {
         text,
-        finishReason, // "STOP" — нормально; "MAX_TOKENS" — відповідь обрізана
+        finishReason, // "STOP" — normal; "MAX_TOKENS" — the answer was truncated
         model: response.modelVersion ?? GEMINI_MODEL,
-        historyTrimmed: messages.length - kept.length, // UI може показати «старі повідомлення забуто»
+        historyTrimmed: messages.length - kept.length, // the UI can show "older messages were forgotten"
         usage: {
           inputTokens: usage?.promptTokenCount,
           outputTokens: usage?.candidatesTokenCount,

@@ -1,5 +1,5 @@
-// POST /api/echo — шаблон для майбутніх AI-ендпоінтів:
-// читаємо JSON, валідуємо, повертаємо відповідь або помилку з правильним статусом.
+// POST /api/echo — a template for future AI endpoints:
+// read JSON, validate, return a response or an error with the correct status.
 
 type EchoBody = { message: string };
 

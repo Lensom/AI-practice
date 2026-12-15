@@ -1,18 +1,18 @@
-// Тема 5 — агентний цикл, написаний ВРУЧНУ.
+// Topic 5 — the agent loop, written BY HAND.
 //
-// У Темі 4 цикл крутив SDK: streamText({ stopWhen: isStepCount(5) }).
-// Тут ми робимо те саме самі, щоб побачити кожну деталь:
+// In Topic 4 the SDK ran the loop: streamText({ stopWhen: isStepCount(5) }).
+// Here we do the same ourselves, to see every detail:
 //
 //   messages = [user]
 //   loop:
-//     r = generateText({ messages, tools })   ← рівно ОДИН крок: модель + виконання її tool-calls
+//     r = generateText({ messages, tools })   ← exactly ONE step: the model + executing its tool calls
 //     messages.push(...r.responseMessages)     ← assistant{tool-call} + tool{result}
-//     немає tool-calls?  → стоп (модель відповіла текстом)
-//     ті самі виклики, що й минулого кроку? → стоп (зациклення)
-//     ліміт кроків?      → фінальний крок БЕЗ інструментів (toolChoice: "none")
+//     no tool calls?     → stop (the model answered with text)
+//     the same calls as the previous step? → stop (a loop)
+//     step limit?        → a final step WITHOUT tools (toolChoice: "none")
 //
-// Модель не має стану. Уся «пам'ять» агента — масив messages, який нарощуємо МИ.
-// Тому кожен наступний крок надсилає ВСЕ попереднє заново → input-токени ростуть.
+// The model has no state. The agent's whole "memory" is the messages array that WE grow.
+// So every next step resends EVERYTHING before it → input tokens grow.
 import {
   generateText,
   type LanguageModelUsage,
@@ -33,28 +33,28 @@ export const AGENT_SYSTEM_PROMPT = `${TOOLS_SYSTEM_PROMPT}
 const FINAL_STEP_HINT =
   "Ліміт кроків вичерпано. Дай найкращу відповідь на основі вже отриманих даних і чесно скажи, чого не вдалося з'ясувати.";
 
-/** Чому цикл зупинився. Назви навмисно схожі на `stoppedBy` з SDK (див. agent.ts). */
+/** Why the loop stopped. The names are deliberately similar to the SDK's `stoppedBy` (see agent.ts). */
 export type ManualStopReason =
-  | "model" // модель відповіла без tool-calls — природний фінал
-  | "loop-detected" // повторила ті самі виклики з тими самими аргументами
-  | "max-steps"; // вичерпали ліміт → примусовий фінальний крок без tools
+  | "model" // the model answered without tool calls — the natural end
+  | "loop-detected" // repeated the same calls with the same arguments
+  | "max-steps"; // hit the limit → forced final step without tools
 
 export type TraceToolCall = {
   toolName: string;
   input: unknown;
-  /** Рівно одне з двох: output (успіх) або error (execute кинув / невалідний input). */
+  /** Exactly one of the two: output (success) or error (execute threw / invalid input). */
   output?: unknown;
   error?: string;
 };
 
 export type TraceStep = {
   step: number;
-  /** Скільки повідомлень пішло в модель на цьому кроці — видно, як росте контекст. */
+  /** How many messages went to the model at this step — shows how the context grows. */
   messagesSent: number;
   finishReason: string;
   text: string;
   toolCalls: TraceToolCall[];
-  /** cacheRead — скільки input-токенів прочитано з кешу (Тема 8). */
+  /** cacheRead — how many input tokens were read from cache (Topic 8). */
   usage: { input: number; output: number; total: number; cacheRead: number };
   ms: number;
 };
@@ -71,7 +71,7 @@ type RunOptions = {
   task: string;
   maxSteps?: number;
   abortSignal?: AbortSignal;
-  /** Викликається після КОЖНОГО кроку — щоб облік токенів не загубився при abort/помилці. */
+  /** Called after EVERY step — so token accounting isn't lost on abort/error. */
   onStepTokens?: (tokens: number) => void;
 };
 
@@ -81,7 +81,7 @@ export async function runManualAgentLoop({
   abortSignal,
   onStepTokens,
 }: RunOptions): Promise<AgentTrace> {
-  // ① Стан агента — лише це. Ні сесій, ні «пам'яті моделі».
+  // ① The agent's state is just this. No sessions, no "model memory".
   const messages: ModelMessage[] = [{ role: "user", content: task }];
   const steps: TraceStep[] = [];
   let previousSignature = "";
@@ -92,36 +92,36 @@ export async function runManualAgentLoop({
     const started = Date.now();
     const messagesSent = messages.length;
 
-    // ② Один крок. Без stopWhen generateText = isStepCount(1):
-    //    модель згенерувала → SDK виконав execute() для її tool-calls → повернув усе нам.
+    // ② One step. Without stopWhen, generateText = isStepCount(1):
+    //    the model generated → the SDK ran execute() for its tool calls → returned everything to us.
     const r = await generateText({
       model: chatModel,
       instructions: AGENT_SYSTEM_PROMPT,
       messages,
       tools: chatTools,
       maxOutputTokens: 2048,
-      temperature: 0.3, // агенту потрібна передбачуваність більше, ніж креативність
+      temperature: 0.3, // an agent needs predictability more than creativity
       reasoning: "low",
       abortSignal,
     });
 
-    // ③ Головний рядок циклу: дописуємо відповідь моделі й результати tools в історію.
-    //    Без нього модель на наступному кроці не побачить, що вже викликала, — і викличе знову.
+    // ③ The key line of the loop: append the model's answer and tool results to history.
+    //    Without it the model won't see at the next step what it already called — and will call it again.
     messages.push(...r.responseMessages);
 
     const record = toTraceStep(step, messagesSent, r, Date.now() - started);
     steps.push(record);
     onStepTokens?.(record.usage.total);
 
-    // ④ Умова виходу №1: модель не просить інструментів → це фінальна відповідь.
+    // ④ Exit condition #1: the model asks for no tools → this is the final answer.
     if (r.toolCalls.length === 0) {
       stoppedBy = "model";
       answer = r.text;
       break;
     }
 
-    // ⑤ Умова виходу №2: детектор зациклення. Якщо модель вдруге поспіль кличе те саме
-    //    з тими самими аргументами — новий результат нічого не змінить, а гроші підуть.
+    // ⑤ Exit condition #2: loop detector. If the model calls the same thing twice in a row
+    //    with the same arguments — a new result changes nothing, but money is spent.
     const signature = callSignature(r.toolCalls);
     if (signature === previousSignature) {
       stoppedBy = "loop-detected";
@@ -130,21 +130,21 @@ export async function runManualAgentLoop({
     previousSignature = signature;
   }
 
-  // ⑥ Цикл обірвали ми (ліміт або зациклення), а не модель → тексту відповіді немає.
-  //    Замість порожнечи — ще один крок, де інструменти ЗАБОРОНЕНІ: «підсумуй, що маєш».
+  // ⑥ WE cut the loop off (limit or loop), not the model → there is no answer text.
+  //    Instead of emptiness — one more step where tools are FORBIDDEN: "summarize what you have".
   if (stoppedBy !== "model") {
     const started = Date.now();
     const messagesSent = messages.length;
-    // Тема 8: вказівку «підсумуй» додаємо В КІНЕЦЬ messages, а НЕ дописуємо до instructions.
-    // instructions стоять на самому початку промпту: змінити їх = зламати кешований префікс
-    // (system + уся історія кроків) саме на найдовшому запиті циклу.
+    // Topic 8: the "summarize" instruction goes AT THE END of messages, and is NOT appended to instructions.
+    // instructions sit at the very start of the prompt: changing them = breaking the cached prefix
+    // (system + the whole step history) exactly on the longest request of the loop.
     messages.push({ role: "user", content: FINAL_STEP_HINT });
     const r = await generateText({
       model: chatModel,
-      instructions: AGENT_SYSTEM_PROMPT, // той самий рядок, що й на кроках 0…N → префікс збігається
+      instructions: AGENT_SYSTEM_PROMPT, // the same string as in steps 0…N → the prefix matches
       messages,
-      tools: chatTools, // історія містить tool-calls → описи tools мають бути…
-      toolChoice: "none", // …але викликати їх модель уже не може
+      tools: chatTools, // history contains tool calls → the tool descriptions must be present…
+      toolChoice: "none", // …but the model can no longer call them
       maxOutputTokens: 1024,
       temperature: 0.3,
       reasoning: "low",
@@ -165,16 +165,16 @@ export async function runManualAgentLoop({
   };
 }
 
-// ─── Спільне з agent.ts ──────────────────────────────────────────────────────
+// ─── Shared with agent.ts ────────────────────────────────────────────────────
 
-/** «Відбиток» викликів кроку: однаковий відбиток двічі поспіль = зациклення. */
+/** A "fingerprint" of a step's calls: the same fingerprint twice in a row = a loop. */
 export function callSignature(calls: ReadonlyArray<{ toolName: string; input: unknown }>): string {
   return JSON.stringify(
     calls.map((c) => [c.toolName, c.input]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
   );
 }
 
-/** Мінімум, який є і в результаті generateText, і в кожному StepResult агента. */
+/** The minimum present both in a generateText result and in every agent StepResult. */
 type StepLike<TOOLS extends ToolSet> = Pick<StepResult<TOOLS>, "content" | "finishReason" | "text" | "usage">;
 
 export function toTraceStep<TOOLS extends ToolSet>(
@@ -183,8 +183,8 @@ export function toTraceStep<TOOLS extends ToolSet>(
   r: StepLike<TOOLS>,
   ms: number,
 ): TraceStep {
-  // r.content — усе, що сталося за крок, у порядку: text, tool-call, tool-result / tool-error.
-  // Зводимо виклик і його результат в один запис за toolCallId.
+  // r.content — everything that happened in the step, in order: text, tool-call, tool-result / tool-error.
+  // Merge a call and its result into one record by toolCallId.
   const calls = new Map<string, TraceToolCall>();
   for (const part of r.content) {
     if (part.type === "tool-call") {

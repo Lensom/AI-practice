@@ -1,21 +1,21 @@
-// Чиста логіка інструментів — БЕЗ залежності від "ai", zod чи Next.js.
+// Pure tool logic — with NO dependency on "ai", zod or Next.js.
 //
-// Навіщо окремий файл (Тема 7): ту саму логіку тепер використовують ДВА «адаптери»:
-//   • src/lib/tools.ts  — обгортка tool() з AI SDK (інструменти всередині нашого застосунку);
-//   • mcp/server.ts     — обгортка registerTool() з MCP SDK (інструменти для будь-якого MCP-клієнта).
-// Протокол — це лише спосіб доставки. Бізнес-логіка пишеться один раз.
+// Why a separate file (Topic 7): the same logic is now used by TWO "adapters":
+//   • src/lib/tools.ts  — a tool() wrapper from the AI SDK (tools inside our app);
+//   • mcp/server.ts     — a registerTool() wrapper from the MCP SDK (tools for any MCP client).
+// The protocol is just a delivery mechanism. Business logic is written once.
 //
-// Тому тут: жодних імпортів, лише звичайні функції, які кидають Error з людським текстом.
+// Hence: no imports here, only plain functions that throw an Error with human-readable text.
 
 export const DEFAULT_TIMEZONE = "Europe/Kyiv";
 
-// ─── Описи для моделі ────────────────────────────────────────────────────────
-// description — це ПРОМПТ: за ним модель обирає інструмент. Спільні для обох адаптерів,
-// щоб AI SDK і MCP не розходились.
+// ─── Descriptions for the model ──────────────────────────────────────────────
+// description is a PROMPT: the model picks a tool by it. Shared by both adapters,
+// so the AI SDK and MCP don't diverge.
 //
-// Урок кроку 5: старий опис часу казав «використовуй, коли питають про «зараз»», і на
-// «Яка ЗАРАЗ погода у Львові?» модель кликала get_current_time. Тому тепер кожен опис
-// каже не лише «коли так», а й «коли НІ», і межа між інструментами названа явно.
+// Lesson from step 5: the old time description said "use it when asked about 'now'", and for
+// "What's the weather in Lviv NOW?" the model called get_current_time. So now every description
+// says not only "when yes" but also "when NOT", and the boundary between tools is named explicitly.
 export const TOOL_DESCRIPTIONS = {
   currentTime:
     "Повертає поточні дату й час у вказаному часовому поясі. " +
@@ -30,7 +30,7 @@ export const TOOL_DESCRIPTIONS = {
     "Окремо дізнаватися час перед цим не потрібно.",
 } as const;
 
-// ─── 1. Поточний час ─────────────────────────────────────────────────────────
+// ─── 1. Current time ─────────────────────────────────────────────────────────
 
 export type CurrentTime = { timezone: string; formatted: string; iso: string };
 
@@ -49,10 +49,10 @@ export function currentTime(timezone: string = DEFAULT_TIMEZONE): CurrentTime {
   return { timezone, formatted, iso: now.toISOString() };
 }
 
-// ─── 2. Калькулятор ──────────────────────────────────────────────────────────
-// ⚠️ Ніколи не eval(): вираз написала модель, а на неї впливає користувач.
+// ─── 2. Calculator ───────────────────────────────────────────────────────────
+// ⚠️ Never eval(): the expression was written by the model, and the user influences the model.
 
-/** Рекурсивний спуск: expr → term → unary → power → primary. Лише числа й оператори. */
+/** Recursive descent: expr → term → unary → power → primary. Numbers and operators only. */
 export function evaluate(source: string): number {
   const s = source.replace(/\s+/g, "");
   let i = 0;
@@ -91,7 +91,7 @@ export function evaluate(source: string): number {
     const base = primary();
     if (s[i] !== "^") return base;
     i++;
-    return base ** unary(); // правоасоціативний: 2^3^2 = 2^9
+    return base ** unary(); // right-associative: 2^3^2 = 2^9
   }
   function primary(): number {
     if (s[i] === "(") {
@@ -112,7 +112,7 @@ export function evaluate(source: string): number {
   return value;
 }
 
-// ─── 3. Погода (Open-Meteo: безкоштовно і без ключа) ─────────────────────────
+// ─── 3. Weather (Open-Meteo: free and keyless) ───────────────────────────────
 
 const WEATHER_TIMEOUT_MS = 5_000;
 
@@ -152,9 +152,9 @@ export type Weather =
     };
 
 /**
- * Два запити: місто → координати → погода.
- * `abortSignal` — від того, хто викликає: «стоп» у чаті (AI SDK) або
- * notifications/cancelled від MCP-клієнта. Обидва обривають і fetch.
+ * Two requests: city → coordinates → weather.
+ * `abortSignal` comes from the caller: "stop" in the chat (AI SDK) or
+ * notifications/cancelled from an MCP client. Both abort the fetch too.
  */
 export async function fetchWeather(city: string, abortSignal?: AbortSignal): Promise<Weather> {
   const signal = abortSignal
@@ -168,7 +168,7 @@ export async function fetchWeather(city: string, abortSignal?: AbortSignal): Pro
       results?: { name: string; country?: string; latitude: number; longitude: number }[];
     }>(geoUrl, signal);
     const place = geo.results?.[0];
-    // «Не знайдено» — не виняток, а нормальний результат: модель перепитає користувача.
+    // "Not found" is not an exception but a normal result: the model will ask the user again.
     if (!place) return { found: false, city };
 
     const wUrl = new URL("https://api.open-meteo.com/v1/forecast");
@@ -191,7 +191,7 @@ export async function fetchWeather(city: string, abortSignal?: AbortSignal): Pro
     }>(wUrl, signal);
     const c = w.current;
 
-    // Лише потрібні поля: усе, що повернув tool, піде в контекст моделі = токени.
+    // Only the needed fields: everything a tool returns goes into the model's context = tokens.
     return {
       found: true,
       place: [place.name, place.country].filter(Boolean).join(", "),
@@ -203,8 +203,8 @@ export async function fetchWeather(city: string, abortSignal?: AbortSignal): Pro
       conditions: WMO_CODES[c.weather_code] ?? `код ${c.weather_code}`,
     };
   } catch (err) {
-    // Деталі (URL, стек) — лише в лог. console.error пише в STDERR —
-    // це важливо для stdio-MCP-сервера, де stdout зайнятий протоколом.
+    // Details (URL, stack) go only to the log. console.error writes to STDERR —
+    // this matters for the stdio MCP server, where stdout is taken by the protocol.
     console.error("[tools] fetchWeather failed:", err);
     if (abortSignal?.aborted) throw new Error("Weather request was cancelled.");
     throw new Error("The weather service is unavailable right now.");

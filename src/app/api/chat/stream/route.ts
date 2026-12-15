@@ -1,14 +1,14 @@
-// POST /api/chat/stream — Тема 2: та сама розмова, але відповідь іде шматками (SSE).
+// POST /api/chat/stream — Topic 2: the same conversation, but the answer arrives in chunks (SSE).
 //
-// Тіло запиту — як у /api/chat. Відповідь:
-//   • помилка ДО старту стріму  → звичайний JSON з правильним статусом (429/422/400/5xx);
-//   • інакше 200 + text/event-stream з подіями (див. src/lib/sse.ts):
-//       event: delta  data: {"text":"..."}            — шматок тексту, багато разів
-//       event: done   data: {finishReason, usage, ...} — успішне завершення, рівно один раз
-//       event: error  data: {"error":"..."}            — збій посеред стріму (статус уже 200!)
+// Request body — as in /api/chat. Response:
+//   • error BEFORE the stream starts → plain JSON with the correct status (429/422/400/5xx);
+//   • otherwise 200 + text/event-stream with events (see src/lib/sse.ts):
+//       event: delta  data: {"text":"..."}            — a chunk of text, many times
+//       event: done   data: {finishReason, usage, ...} — successful completion, exactly once
+//       event: error  data: {"error":"..."}            — failure mid-stream (status is already 200!)
 //
-// Головне правило: HTTP-статус відправляється разом із першим байтом і змінити його потім
-// неможливо. Тому все, що можна перевірити до старту, перевіряємо до старту.
+// Main rule: the HTTP status is sent with the first byte and cannot be changed
+// afterwards. So everything that can be checked before the start is checked before the start.
 import type {
   GenerateContentResponse,
   GenerateContentResponseUsageMetadata,
@@ -24,13 +24,13 @@ import { checkLimits, getClientId, recordTokens } from "@/lib/rate-limit";
 import { limitExceededResponse } from "@/lib/rate-limit-response";
 import { encodeSse, type StreamEvent } from "@/lib/sse";
 
-// Для стріму «30 с на всю відповідь» — погана метрика: довга відповідь може законно
-// генеруватися довше. Натомість два таймаути:
-const FIRST_CHUNK_TIMEOUT_MS = 30_000; // скільки чекаємо першого чанка (включно з ретраями SDK)
-const IDLE_TIMEOUT_MS = 15_000; // максимальна пауза між чанками — інакше вважаємо, що стрім завис
+// For a stream, "30 s for the whole answer" is a bad metric: a long answer may legitimately
+// take longer to generate. Instead, two timeouts:
+const FIRST_CHUNK_TIMEOUT_MS = 30_000; // how long we wait for the first chunk (including SDK retries)
+const IDLE_TIMEOUT_MS = 15_000; // maximum pause between chunks — beyond it we consider the stream stuck
 
 export async function POST(request: Request) {
-  // 1. Ліміти і валідація — як у /api/chat, до будь-яких витрат.
+  // 1. Limits and validation — as in /api/chat, before any spending.
   const clientId = getClientId(request);
   const limit = checkLimits(clientId);
   if (!limit.ok) return limitExceededResponse(limit);
@@ -41,7 +41,7 @@ export async function POST(request: Request) {
   const { messages } = parsed;
   const kept = trimHistory(messages);
 
-  // 2. Скасування: клієнт пішов (request.signal) АБО спрацював один із наших таймаутів.
+  // 2. Cancellation: the client left (request.signal) OR one of our timeouts fired.
   const timeout = new AbortController();
   const signal = AbortSignal.any([request.signal, timeout.signal]);
   let timer = setTimeout(
@@ -53,8 +53,8 @@ export async function POST(request: Request) {
     timer = setTimeout(() => abortWithTimeout(timeout), IDLE_TIMEOUT_MS);
   };
 
-  // usageMetadata є в кожному чанку, але це НАРОСТАЮЧИЙ підсумок (17 → 45 → 70 → 91),
-  // остаточний — в останньому. Тому перезаписуємо, а не додаємо.
+  // usageMetadata is in every chunk, but it's a RUNNING total (17 → 45 → 70 → 91),
+  // the final one is in the last chunk. So we overwrite rather than add.
   let usage: GenerateContentResponseUsageMetadata | undefined;
   let tokensRecorded = false;
   const recordOnce = () => {
@@ -63,9 +63,9 @@ export async function POST(request: Request) {
     recordTokens(clientId, usage?.totalTokenCount ?? 0);
   };
 
-  // 3. Старт генерації і ПЕРШИЙ чанк — ще до відправки заголовків.
-  // Так помилки на старті (503 від Google, таймаут ретраїв, заблокований промпт)
-  // отримують нормальний HTTP-статус, а не 200 + error всередині стріму.
+  // 3. Start generation and get the FIRST chunk — before sending headers.
+  // That way start errors (503 from Google, retry timeout, blocked prompt)
+  // get a proper HTTP status instead of 200 + an error inside the stream.
   let iterator: AsyncGenerator<GenerateContentResponse>;
   let first: IteratorResult<GenerateContentResponse>;
   try {
@@ -94,7 +94,7 @@ export async function POST(request: Request) {
     );
   }
 
-  // 4. Далі — стрім. Відтепер статус 200 зафіксовано.
+  // 4. Then — the stream. From now on status 200 is fixed.
   const encoder = new TextEncoder();
   let closed = false;
 
@@ -131,7 +131,7 @@ export async function POST(request: Request) {
         }
 
         if (!sentText) {
-          // Напр. finishReason: "SAFETY" одразу — тексту немає.
+          // E.g. finishReason: "SAFETY" right away — there's no text.
           send({
             event: "error",
             data: { error: "Model returned no text", finishReason },
@@ -140,7 +140,7 @@ export async function POST(request: Request) {
           send({
             event: "done",
             data: {
-              finishReason, // "STOP" — нормально; "MAX_TOKENS"/"SAFETY" — відповідь обірвана
+              finishReason, // "STOP" — normal; "MAX_TOKENS"/"SAFETY" — the answer was cut off
               model,
               historyTrimmed: messages.length - kept.length,
               usage: {
@@ -152,16 +152,16 @@ export async function POST(request: Request) {
           });
         }
       } catch (err) {
-        // Збій посеред стріму: перетворюємо на ту саму коротку безпечну фразу, що й у /api/chat,
-        // але передаємо подією, бо змінити статус уже неможливо.
+        // Mid-stream failure: turn it into the same short safe phrase as in /api/chat,
+        // but send it as an event, since the status can no longer be changed.
         const { error } = (await toErrorResponse(err).json()) as {
           error: string;
         };
         send({ event: "error", data: { error } });
       } finally {
         clearTimeout(timer);
-        // ⚠️ Якщо стрім обірвався, usage може бути неповним або відсутнім — частина
-        // витрачених токенів не потрапить у бюджет. Компроміс: точних цифр Google тут не дає.
+        // ⚠️ If the stream broke off, usage may be incomplete or missing — some of the
+        // spent tokens won't make it into the budget. A trade-off: Google gives no exact figures here.
         recordOnce();
         if (!closed) {
           closed = true;
@@ -170,8 +170,8 @@ export async function POST(request: Request) {
       }
     },
 
-    // Клієнт закрив з'єднання (вкладка, кнопка «Стоп») — зупиняємо генерацію,
-    // щоб не платити за текст, який ніхто не прочитає.
+    // The client closed the connection (tab, "Stop" button) — stop generation
+    // so we don't pay for text nobody will read.
     cancel() {
       closed = true;
       timeout.abort();
@@ -181,9 +181,9 @@ export async function POST(request: Request) {
   return new Response(body, {
     headers: {
       "Content-Type": "text/event-stream; charset=utf-8",
-      // no-transform: проксі/CDN не мають стискати чи буферизувати потік
+      // no-transform: proxies/CDNs must not compress or buffer the stream
       "Cache-Control": "no-cache, no-transform",
-      // Nginx за замовчуванням буферизує відповіді — тоді «стрім» приходить одним шматком
+      // Nginx buffers responses by default — then the "stream" arrives as one piece
       "X-Accel-Buffering": "no",
       "RateLimit-Remaining": String(limit.remaining),
     },

@@ -1,8 +1,8 @@
-// Entry point для stdio-транспорту: `npm run mcp:stdio`.
+// Entry point for the stdio transport: `npm run mcp:stdio`.
 //
-// Host (Claude Code, MCP Inspector, Claude Desktop…) САМ запускає цей файл як дочірній процес
-// і спілкується з ним рядками JSON-RPC: запити → stdin, відповіді ← stdout (1 повідомлення = 1 рядок).
-// Запускати вручну в терміналі можна, але він просто чекатиме JSON на stdin.
+// The host (Claude Code, MCP Inspector, Claude Desktop…) launches this file ITSELF as a child process
+// and talks to it in JSON-RPC lines: requests → stdin, responses ← stdout (1 message = 1 line).
+// You can run it by hand in a terminal, but it will just wait for JSON on stdin.
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createMcpServer, SERVER_INFO } from "./server";
 
@@ -10,10 +10,10 @@ async function main() {
   const server = createMcpServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  // stderr, НЕ stdout: інакше цей рядок зламав би протокол на боці клієнта.
+  // stderr, NOT stdout: otherwise this line would break the protocol on the client side.
   console.error(`[mcp] ${SERVER_INFO.name} v${SERVER_INFO.version} listening on stdio`);
 
-  // Host закрив stdin (вийшов) або надіслав сигнал — прибираємо за собою.
+  // The host closed stdin (exited) or sent a signal — clean up after ourselves.
   const shutdown = async () => {
     await server.close();
     process.exit(0);

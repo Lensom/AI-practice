@@ -1,30 +1,30 @@
-// Спільне для /api/chat і /api/chat/stream: системний промпт, валідація, обрізка історії.
-// Обидва роути мають однакові правила — відрізняється лише спосіб віддачі відповіді.
+// Shared by /api/chat and /api/chat/stream: system prompt, validation, history trimming.
+// Both routes have the same rules — only the way the answer is delivered differs.
 import {
   ThinkingLevel,
   type Content,
   type GenerateContentConfig,
 } from "@google/genai";
 
-export type Role = "user" | "model"; // у Gemini роль асистента називається "model"
+export type Role = "user" | "model"; // in Gemini the assistant role is called "model"
 export type ChatMessage = { role: Role; text: string };
 export type ChatBody = { messages: ChatMessage[] };
 
-// Лише на сервері. Поле `system` з тіла запиту не приймається:
-// інакше будь-хто через curl міг би замінити інструкції.
+// Server-only. A `system` field in the request body is not accepted:
+// otherwise anyone could replace the instructions via curl.
 export const SYSTEM_PROMPT =
   "Ти — лаконічний помічник у веб-застосунку. Відповідай українською, коротко і по суті.";
 
 export const MAX_MESSAGES = 50;
-export const MAX_MESSAGE_CHARS = 4_000; // одне повідомлення довше — це 422
-export const MAX_HISTORY_CHARS = 24_000; // історія довша — обрізаємо найстаріше (≈ бюджет input-токенів)
+export const MAX_MESSAGE_CHARS = 4_000; // a single longer message → 422
+export const MAX_HISTORY_CHARS = 24_000; // longer history — trim the oldest (≈ input-token budget)
 
-/** Налаштування генерації — однакові для обох режимів, щоб порівняння було чесним. */
+/** Generation settings — the same for both modes, so the comparison is fair. */
 export const GENERATION_CONFIG: GenerateContentConfig = {
   systemInstruction: SYSTEM_PROMPT,
-  // Увага: у "thinking"-моделях токени роздумів теж входять у цей ліміт.
+  // Note: in "thinking" models the thinking tokens also count toward this limit.
   maxOutputTokens: 2048,
-  // Для чату "роздуми" зазвичай зайві: дешевше, швидше, і бюджет іде на відповідь.
+  // For a chat, "thinking" is usually unnecessary: cheaper, faster, and the budget goes to the answer.
   thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
   temperature: 0.7,
 };
@@ -57,10 +57,10 @@ export function validate(body: unknown): string | null {
 }
 
 /**
- * Залишає найновіші повідомлення, що вміщуються в MAX_HISTORY_CHARS.
- * Історія має починатися з "user", тому "model" на початку теж відкидаємо.
- * Символи — грубе наближення токенів; точно рахує ai.models.countTokens,
- * але це ще один мережевий виклик на кожен запит.
+ * Keeps the newest messages that fit into MAX_HISTORY_CHARS.
+ * History must start with "user", so a leading "model" is dropped too.
+ * Characters are a rough approximation of tokens; ai.models.countTokens counts exactly,
+ * but that's one more network call per request.
  */
 export function trimHistory(messages: ChatMessage[]): ChatMessage[] {
   let total = 0;
@@ -77,12 +77,12 @@ export function trimHistory(messages: ChatMessage[]): ChatMessage[] {
   return messages.slice(start);
 }
 
-/** Наш формат → формат Gemini: { role, parts: [{ text }] } */
+/** Our format → Gemini format: { role, parts: [{ text }] } */
 export function toContents(messages: ChatMessage[]): Content[] {
   return messages.map((m) => ({ role: m.role, parts: [{ text: m.text }] }));
 }
 
-/** Перші два кроки будь-якого чат-роуту: розпарсити тіло і провалідувати. */
+/** The first two steps of any chat route: parse the body and validate it. */
 export async function parseChatRequest(
   request: Request,
 ): Promise<

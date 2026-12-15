@@ -1,22 +1,22 @@
 "use client";
 
-// Тема 6 — «розумна» прокрутка чату.
+// Topic 6 — "smart" chat scrolling.
 //
-// Було: scrollIntoView на кожен чанк. Користувач прокрутив угору, щоб перечитати відповідь, —
-// а стрім щосекунди смикає його вниз. Читати неможливо.
+// Before: scrollIntoView on every chunk. The user scrolled up to reread an answer —
+// and the stream yanks them down every second. Impossible to read.
 //
-// Стало: прилипаємо до низу, ЛИШЕ якщо користувач уже внизу. Відійшов угору — лишаємо його
-// в спокої й показуємо кнопку «↓ Нове», якщо за цей час з'явився новий вміст.
+// Now: stick to the bottom ONLY if the user is already at the bottom. Scrolled up — we leave them
+// alone and show a "↓ New" button if new content appeared in the meantime.
 import { useCallback, useLayoutEffect, useRef, useState, type UIEvent } from "react";
 
-const THRESHOLD_PX = 64; // «майже внизу» — теж внизу: інерційна прокрутка рідко доходить до 0
+const THRESHOLD_PX = 64; // "almost at the bottom" counts as the bottom: inertial scrolling rarely reaches 0
 
-/** @param version — будь-яке значення, що змінюється, коли росте вміст (кількість повідомлень + довжина останнього). */
+/** @param version — any value that changes when the content grows (message count + length of the last one). */
 export function useStickToBottom(version: string | number) {
   const ref = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
-  // Версія вмісту в момент, коли користувач пішов угору. Змінилась відтоді → «є нове».
+  // Content version at the moment the user scrolled up. Changed since then → "there's something new".
   const [leftAt, setLeftAt] = useState<string | number | null>(null);
 
   const onScroll = useCallback(
@@ -31,17 +31,17 @@ export function useStickToBottom(version: string | number) {
     [version],
   );
 
-  // useLayoutEffect, а не useEffect: прокручуємо ДО того, як браузер намалює кадр, — без «смикання».
+  // useLayoutEffect, not useEffect: scroll BEFORE the browser paints the frame — no "jitter".
   useLayoutEffect(() => {
     const el = ref.current;
-    // behavior "auto" (миттєво): smooth на кожен чанк стрімить анімації одна поверх одної.
+    // behavior "auto" (instant): smooth on every chunk stacks animations on top of each other.
     if (el && atBottomRef.current) el.scrollTop = el.scrollHeight;
   }, [version]);
 
   const scrollToBottom = useCallback((smooth = true) => {
     const el = ref.current;
     if (!el) return;
-    atBottomRef.current = true; // наступні чанки знову прилипатимуть
+    atBottomRef.current = true; // subsequent chunks will stick again
     setAtBottom(true);
     setLeftAt(null);
     el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });

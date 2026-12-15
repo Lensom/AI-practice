@@ -1,9 +1,9 @@
-// Обмеження витрат на клієнта: (1) кількість запитів за хвилину, (2) денний бюджет токенів.
+// Per-client spending limits: (1) requests per minute, (2) a daily token budget.
 //
-// ⚠️ Сховище тут — пам'ять процесу. Це працює лише з ОДНИМ інстансом сервера.
-// На Vercel / кількох репліках кожен інстанс має свої лічильники, а після рестарту вони
-// обнуляються. У продакшні той самий інтерфейс реалізують на Redis (напр. Upstash):
-// INCR + EXPIRE для вікна, INCRBY для токенів.
+// ⚠️ The storage here is process memory. This works only with ONE server instance.
+// On Vercel / several replicas each instance has its own counters, and after a restart they
+// reset. In production the same interface is implemented on Redis (e.g. Upstash):
+// INCR + EXPIRE for the window, INCRBY for tokens.
 
 export const REQUESTS_PER_MINUTE = Number(
   process.env.RATE_LIMIT_PER_MINUTE ?? 10,
@@ -14,11 +14,11 @@ export const DAILY_TOKEN_BUDGET = Number(
 
 type Counter = { value: number; resetAt: number };
 
-// globalThis — щоб лічильники пережили hot reload у dev (як і клієнт Gemini)
+// globalThis — so the counters survive hot reload in dev (like the Gemini client)
 const g = globalThis as unknown as { rateLimitStore?: Map<string, Counter> };
 const store = (g.rateLimitStore ??= new Map());
 
-/** Лічильник із фіксованим вікном: повертає поточне значення після додавання `by`. */
+/** Fixed-window counter: returns the current value after adding `by`. */
 function bump(
   key: string,
   by: number,
@@ -39,7 +39,7 @@ function nextUtcMidnight(now: number): number {
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
 }
 
-// Прибирання протухлих ключів, щоб Map не росла безкінечно
+// Clean up stale keys so the Map doesn't grow forever
 function sweep(now: number) {
   if (store.size < 10_000) return;
   for (const [k, c] of store) if (c.resetAt <= now) store.delete(k);
@@ -50,9 +50,9 @@ export type LimitResult =
   | { ok: false; reason: "rate" | "budget"; retryAfterSec: number };
 
 /**
- * Викликати ДО звернення до моделі. Сам запит теж рахується (навіть якщо далі буде 422).
- * `perMinute` — для endpoint'ів з іншим профілем навантаження (Тема 7: /api/mcp — один хід чату
- * дає кілька MCP-запитів: initialize + tools/list + tools/call…).
+ * Call BEFORE calling the model. The request itself counts too (even if a 422 follows).
+ * `perMinute` — for endpoints with a different load profile (Topic 7: /api/mcp — one chat turn
+ * produces several MCP requests: initialize + tools/list + tools/call…).
  */
 export function checkLimits(
   clientId: string,
@@ -83,10 +83,10 @@ export function checkLimits(
 }
 
 /**
- * Викликати ПІСЛЯ успішної відповіді з usageMetadata.totalTokenCount
- * (input + output + thinking — платимо за всі).
- * Бюджет перевіряється до запиту, а списується після, тож один запит може трохи
- * перевищити ліміт — це свідомий компроміс: точну вартість наперед не знаємо.
+ * Call AFTER a successful response with usageMetadata.totalTokenCount
+ * (input + output + thinking — we pay for all of them).
+ * The budget is checked before the request and charged after, so one request may slightly
+ * exceed the limit — a deliberate trade-off: we don't know the exact cost in advance.
  */
 export function recordTokens(
   clientId: string,
@@ -97,9 +97,9 @@ export function recordTokens(
 }
 
 /**
- * Хто робить запит. Поки немає автентифікації — IP.
- * ⚠️ x-forwarded-for легко підробити, якщо перед сервером немає довіреного проксі
- * (Vercel, Nginx), який його перезаписує. Коли з'явиться логін — тут має бути userId.
+ * Who is making the request. Until there's authentication — the IP.
+ * ⚠️ x-forwarded-for is easy to forge unless a trusted proxy in front of the server
+ * (Vercel, Nginx) overwrites it. Once there's a login, this should be the userId.
  */
 export function getClientId(request: Request): string {
   const forwarded = request.headers

@@ -1,16 +1,16 @@
 "use client";
 
-// Тема 6 — useChat + усе, що робить AI-чат зручним. Спільне для /ai-sdk, /tools і /agent.
+// Topic 6 — useChat + everything that makes an AI chat pleasant. Shared by /ai-sdk, /tools and /agent.
 //
-//   useChat (Теми 3–5)                    + useUxChat (Тема 6)
+//   useChat (Topics 3–5)                  + useUxChat (Topic 6)
 //   ─────────────────────────────────     ──────────────────────────────────────────────────
-//   messages, status, sendMessage, stop    збереження в localStorage (usePersistedMessages)
-//                                          stop() пам'ятає, що зупинив КОРИСТУВАЧ → бейдж «зупинено вами»
-//                                          обрив (таймаут/мережа/помилка) → бейдж «обірвалось»
-//                                          RateLimit-Remaining із заголовка відповіді
+//   messages, status, sendMessage, stop    persistence in localStorage (usePersistedMessages)
+//                                          stop() remembers that the USER stopped it → "stopped by you" badge
+//                                          broken off (timeout/network/error) → "interrupted" badge
+//                                          RateLimit-Remaining from the response header
 //                                          feedback 👍/👎 → metadata + POST /api/feedback
-//                                          editMessage → sendMessage({ messageId }) обрізає хвіст
-//                                          version — для «розумної» прокрутки
+//                                          editMessage → sendMessage({ messageId }) cuts off the tail
+//                                          version — for "smart" scrolling
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport, type ChatOnFinishCallback, type UIMessage } from "ai";
 import { useRef, useState } from "react";
@@ -19,7 +19,7 @@ import { usePersistedMessages } from "./use-persisted-messages";
 
 type Options<M extends UIMessage> = {
   api: string;
-  /** Текст повідомлення для копіювання й відгуку. За замовчуванням — усі text-частини. */
+  /** Message text for copying and feedback. By default — all text parts. */
   toText?: (message: M) => string;
   onFinish?: ChatOnFinishCallback<M>;
   onError?: (error: Error) => void;
@@ -31,8 +31,8 @@ export function useUxChat<M extends UIMessage>({ api, toText = textOf, onFinish,
   const [remaining, setRemaining] = useState<number | null>(null);
   const stoppedByUser = useRef(false);
 
-  // Транспорт створюємо ОДИН раз: власний fetch, щоб прочитати заголовок ліміту.
-  // useChat сам заголовків не показує — а користувачу корисно знати «лишилось 2 запити».
+  // The transport is created ONCE: a custom fetch to read the limit header.
+  // useChat doesn't expose headers itself — but it's useful for the user to know "2 requests left".
   const [transport] = useState(
     () =>
       new DefaultChatTransport<M>({
@@ -52,11 +52,11 @@ export function useUxChat<M extends UIMessage>({ api, toText = textOf, onFinish,
     throttle: 50,
     onFinish(event) {
       const { message, isAbort, isError } = event;
-      // Часткова відповідь — цінність. Не викидаємо її, а чесно позначаємо, чому вона неповна.
+      // A partial answer has value. We don't throw it away, we honestly mark why it's incomplete.
       const state: ChatMetadata["clientState"] = isAbort
         ? stoppedByUser.current
           ? "stopped"
-          : "interrupted" // abort без кліку = наш firstChunkMs/chunkMs таймаут на клієнті чи сервері
+          : "interrupted" // abort without a click = our firstChunkMs/chunkMs timeout on the client or server
         : isError
           ? "interrupted"
           : undefined;
@@ -70,7 +70,7 @@ export function useUxChat<M extends UIMessage>({ api, toText = textOf, onFinish,
   const { messages, setMessages, status } = chat;
   usePersistedMessages({ key: `chat:${api}`, messages, setMessages, status });
 
-  /** metadata ставить і сервер (model, usage), і клієнт (clientState, feedback) — зливаємо, не перезаписуємо. */
+  /** metadata is set both by the server (model, usage) and the client (clientState, feedback) — merge, don't overwrite. */
   function patchMeta(id: string, patch: Partial<ChatMetadata>) {
     setMessages((all) =>
       all.map((m) =>
@@ -84,14 +84,14 @@ export function useUxChat<M extends UIMessage>({ api, toText = textOf, onFinish,
     void chat.stop();
   }
 
-  /** Повторний клік по тій самій оцінці знімає її. На сервер іде лише нова оцінка. */
+  /** Clicking the same rating again removes it. Only a new rating goes to the server. */
   function setFeedback(message: M, rating: Rating) {
     const current = (message.metadata as ChatMetadata | undefined)?.feedback;
     const next = current === rating ? undefined : rating;
     patchMeta(message.id, { feedback: next });
     if (!next) return;
 
-    // Сервер історію не зберігає, тож надсилаємо контекст разом з оцінкою: інакше 👎 нічого не скаже.
+    // The server doesn't store history, so we send the context with the rating: otherwise a 👎 says nothing.
     const index = messages.findIndex((m) => m.id === message.id);
     const prompt = messages.slice(0, index).findLast((m) => m.role === "user");
     void fetch("/api/feedback", {
@@ -105,15 +105,15 @@ export function useUxChat<M extends UIMessage>({ api, toText = textOf, onFinish,
         prompt: prompt ? toText(prompt) : "",
         response: toText(message),
       }),
-    }).catch(() => {}); // відгук — не критичний шлях: мовчки, без помилки в UI
+    }).catch(() => {}); // feedback is not a critical path: silently, without an error in the UI
   }
 
-  /** Замінює повідомлення користувача і все ПІСЛЯ нього, потім запускає генерацію заново. */
+  /** Replaces the user message and everything AFTER it, then runs generation again. */
   function editMessage(id: string, text: string) {
     void chat.sendMessage({ text, messageId: id });
   }
 
-  // Змінюється, коли росте вміст: нове повідомлення, новий чанк, зміна статусу.
+  // Changes when the content grows: a new message, a new chunk, a status change.
   const last = messages.at(-1);
   const version = `${messages.length}:${last ? JSON.stringify(last.parts).length : 0}:${status}`;
 

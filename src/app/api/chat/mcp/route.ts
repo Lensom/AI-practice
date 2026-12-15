@@ -1,14 +1,14 @@
-// POST /api/chat/mcp — Тема 7, крок 5: чат, у якого інструменти приходять з MCP-сервера.
+// POST /api/chat/mcp — Topic 7, step 5: a chat whose tools come from an MCP server.
 //
-// Порівняйте з /api/chat/tools (Тема 4). Відрізняється лише ОДНЕ: звідки взялися tools.
-//   Тема 4:  tools: chatTools                      — імпорт з нашого коду, execute() тут же;
-//   Тема 7:  tools: (await connectMcp()).tools     — tools/list по HTTP, execute() = tools/call.
-// Модель різниці не бачить: для неї це все одно function calling.
+// Compare with /api/chat/tools (Topic 4). Only ONE thing differs: where the tools come from.
+//   Topic 4:  tools: chatTools                     — imported from our code, execute() right here;
+//   Topic 7:  tools: (await connectMcp()).tools    — tools/list over HTTP, execute() = tools/call.
+// The model doesn't see the difference: for it, it's still function calling.
 //
-// Шлях одного виклику інструмента:
-//   Gemini → tool-call { name: "get_weather", input } → AI SDK валідує input (JSON Schema з сервера)
-//   → execute() MCP-клієнта → POST /api/mcp { method: "tools/call" } → наш McpServer
-//   → fetchWeather() → CallToolResult { content: [...] } → назад моделі як tool-result.
+// The path of a single tool call:
+//   Gemini → tool-call { name: "get_weather", input } → AI SDK validates input (JSON Schema from the server)
+//   → the MCP client's execute() → POST /api/mcp { method: "tools/call" } → our McpServer
+//   → fetchWeather() → CallToolResult { content: [...] } → back to the model as a tool-result.
 import { convertToModelMessages, isStepCount, streamText, toUIMessageStream, type ToolSet } from "ai";
 import {
   chatModel,
@@ -26,12 +26,12 @@ import { limitExceededResponse } from "@/lib/rate-limit-response";
 import { MAX_STEPS, TOOLS_SYSTEM_PROMPT } from "@/lib/tools";
 
 export async function POST(request: Request) {
-  // 1. Ліміти — до будь-якої роботи (і до підключення до MCP).
+  // 1. Limits — before any work (and before connecting to MCP).
   const clientId = getClientId(request);
   const limit = checkLimits(clientId);
   if (!limit.ok) return limitExceededResponse(limit);
 
-  // 2. Валідація — як у Темі 4: tool-частини з історії відкидаються (клієнт міг їх підробити).
+  // 2. Validation — as in Topic 4: tool parts from history are dropped (the client could forge them).
   let body: unknown;
   try {
     body = await request.json();
@@ -42,15 +42,15 @@ export async function POST(request: Request) {
   if (!parsed.ok) return Response.json({ error: parsed.error }, { status: 422 });
   const { kept, historyTrimmed } = parsed;
 
-  // 3. ── Тема 7 ── Підключення до MCP-сервера: handshake + tools/list.
-  //    Клієнт живе рівно один запит: відкрили → використали → закрили.
-  //    (Можна тримати довго, але тоді треба стежити за обривами, сесіями й list_changed.)
+  // 3. ── Topic 7 ── Connect to the MCP server: handshake + tools/list.
+  //    The client lives for exactly one request: open → use → close.
+  //    (It can be kept longer, but then you have to handle drops, sessions and list_changed.)
   let mcp;
   try {
     mcp = await connectMcp();
   } catch (err) {
     console.error("[chat/mcp] MCP server unavailable:", err);
-    // Альтернатива — деградувати: відповідати без інструментів. Ми чесно кажемо «недоступно».
+    // The alternative is to degrade: answer without tools. We honestly say "unavailable".
     return Response.json({ error: "Tools server unavailable" }, { status: 503 });
   }
   console.log(
@@ -59,10 +59,10 @@ export async function POST(request: Request) {
     Object.keys(mcp.tools),
   );
 
-  // Користувач закрив вкладку посеред відповіді — теж закриваємо MCP-з'єднання.
+  // The user closed the tab mid-answer — close the MCP connection too.
   request.signal.addEventListener("abort", () => void mcp.close(), { once: true });
 
-  // 4. Облік токенів — рівно один раз (як у Темі 4).
+  // 4. Token accounting — exactly once (as in Topic 4).
   let tokensRecorded = false;
   const recordOnce = (tokens: number) => {
     if (tokensRecorded) return;
@@ -80,13 +80,13 @@ export async function POST(request: Request) {
     reasoning: "low",
     abortSignal: request.signal,
 
-    // ── Тема 7 ── єдина суттєва відмінність від /api/chat/tools.
+    // ── Topic 7 ── the only significant difference from /api/chat/tools.
     tools: mcp.tools,
     stopWhen: isStepCount(MAX_STEPS),
     timeout: {
       firstChunkMs: 30_000,
       chunkMs: 15_000,
-      toolMs: 10_000, // тепер це ще й мережа до MCP-сервера, тож трохи більше, ніж у Темі 4
+      toolMs: 10_000, // now this also includes the network hop to the MCP server, so a bit more than in Topic 4
       totalMs: 90_000,
     },
 
@@ -97,7 +97,7 @@ export async function POST(request: Request) {
         `in=${usage.inputTokens} out=${usage.outputTokens}`,
       );
     },
-    // Закриваємо MCP-клієнта, коли модель закінчила (документація AI SDK радить саме onEnd).
+    // Close the MCP client when the model is done (the AI SDK docs recommend onEnd specifically).
     async onEnd({ usage }) {
       recordOnce(usage.totalTokens ?? 0);
       await mcp.close();
@@ -119,8 +119,8 @@ export async function POST(request: Request) {
     ...finish,
   });
 
-  // Типи інструментів невідомі під час компіляції → ToolSet і AppUIMessage (без типізованих tool-*).
-  // На клієнті MCP-інструменти приходять як parts типу "dynamic-tool".
+  // Tool types are unknown at compile time → ToolSet and AppUIMessage (no typed tool-* parts).
+  // On the client, MCP tools arrive as parts of type "dynamic-tool".
   const uiStream = toUIMessageStream<ToolSet, AppUIMessage>({
     stream: result.stream,
     onError: (error) => classifyAiError(error).error,
@@ -145,7 +145,7 @@ export async function POST(request: Request) {
     getStartError: () => startError,
     headers: { "RateLimit-Remaining": String(limit.remaining) },
   });
-  // Помилка до першого чанка (respondWithUiStream уже скасував стрім) — підстраховуємось.
+  // Error before the first chunk (respondWithUiStream already cancelled the stream) — be safe.
   if (!response.ok) await mcp.close();
   return response;
 }

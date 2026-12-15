@@ -1,4 +1,4 @@
-// Тема 4: той самий useChat-компонент, але роут з інструментами.
+// Topic 4: the same useChat component, but a route with tools.
 import ChatAiSdk from "../ai-sdk/chat-ai-sdk";
 
 export default function ToolsPage() {

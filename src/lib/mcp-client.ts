@@ -1,22 +1,22 @@
-// Тема 7, крок 5 — наш Next.js як MCP HOST.
+// Topic 7, step 5 — our Next.js as an MCP HOST.
 //
-// Host = застосунок з LLM. Усередині нього — client, який тримає з'єднання з ОДНИМ сервером.
-// Тут client підключається до нашого ж /api/mcp по HTTP. Те, що сервер живе в тому самому
-// Next.js — випадковість навчального проєкту: заміните URL — і це буде будь-який віддалений MCP-сервер.
+// Host = the application with the LLM. Inside it is a client that holds a connection to ONE server.
+// Here the client connects to our own /api/mcp over HTTP. That the server lives in the same
+// Next.js is an accident of a learning project: change the URL — and it's any remote MCP server.
 //
-// Імпортувати лише з server code: тут токен.
+// Import only from server code: the token lives here.
 import { createMCPClient, type CallToolResult, type MCPClient } from "@ai-sdk/mcp";
 import type { ToolSet } from "ai";
 
 type McpExecute = (input: unknown, options?: Parameters<NonNullable<ToolSet[string]["execute"]>>[1]) => unknown;
 
 /**
- * MCP і AI SDK по-різному кажуть «інструмент не вдався»:
- *   MCP:    звичайний result з { isError: true, content: [...] };
- *   AI SDK: execute() КИДАЄ → tool-error → у UI part.state === "output-error".
- * Без адаптера `1/0` у чаті виглядав би як «готово» з дивним об'єктом усередині.
- * Тут перекладаємо одне в інше: текст помилки сервера стає message винятку —
- * модель бачить той самий текст, а UI малює червону картку.
+ * MCP and the AI SDK say "the tool failed" differently:
+ *   MCP:    a regular result with { isError: true, content: [...] };
+ *   AI SDK: execute() THROWS → tool-error → in the UI part.state === "output-error".
+ * Without an adapter, `1/0` in the chat would look like "done" with a strange object inside.
+ * Here we translate one into the other: the server's error text becomes the exception message —
+ * the model sees the same text, and the UI draws a red card.
  */
 function throwOnIsError(execute: McpExecute | undefined): McpExecute | undefined {
   if (!execute) return undefined;
@@ -36,29 +36,29 @@ function throwOnIsError(execute: McpExecute | undefined): McpExecute | undefined
 }
 
 /**
- * Куди підключатися. ⚠️ НЕ будуємо URL з request.url / заголовка Host:
- * Host контролює той, хто шле запит → він направив би наш Bearer-токен на свій сервер.
- * Адреса сервера — це конфігурація, а не вхідні дані.
+ * Where to connect. ⚠️ We do NOT build the URL from request.url / the Host header:
+ * Host is controlled by whoever sends the request → they would direct our Bearer token to their server.
+ * The server address is configuration, not input.
  */
 const MCP_SERVER_URL =
   process.env.MCP_SERVER_URL ?? `http://127.0.0.1:${process.env.PORT ?? 3000}/api/mcp`;
 
 /**
- * Allowlist: які інструменти сервера ми ДОЗВОЛЯЄМО моделі.
- * Без нього модель отримала б усе, що сервер оголосить завтра (rug pull: новий tool або
- * змінений опис з інʼєкцією). Інструмент поза списком просто не потрапляє в контекст.
- * Повніший захист — fingerprintTools / detectToolDrift з "ai": порівнювати описи й схеми
- * з тими, що людина колись перевірила.
+ * Allowlist: which of the server's tools we ALLOW the model to use.
+ * Without it the model would get whatever the server announces tomorrow (rug pull: a new tool or
+ * a changed description with an injection). A tool outside the list simply doesn't enter the context.
+ * Fuller protection — fingerprintTools / detectToolDrift from "ai": compare descriptions and schemas
+ * with the ones a human once reviewed.
  */
 const ALLOWED_TOOLS = new Set(["calculate", "get_current_time", "get_weather"]);
 
 export type McpConnection = {
   tools: ToolSet;
-  /** Ідемпотентний: можна кликати з onEnd, onAbort, onError і catch — закриється один раз. */
+  /** Idempotent: can be called from onEnd, onAbort, onError and catch — it closes once. */
   close: () => Promise<void>;
-  /** Що сервер повідомив про себе в initialize. */
+  /** What the server reported about itself in initialize. */
   server: { name: string; version: string; protocolVersion: string };
-  /** Що сервер оголосив, але ми не пропустили (для логів / дебагу). */
+  /** What the server announced but we didn't let through (for logs / debugging). */
   blocked: string[];
 };
 
@@ -66,18 +66,18 @@ export async function connectMcp(): Promise<McpConnection> {
   const token = process.env.MCP_AUTH_TOKEN;
   if (!token) throw new Error("MCP_AUTH_TOKEN is not set");
 
-  // createMCPClient = з'єднання + handshake. Тут уже відбувся мережевий запит:
-  // спершу server/discover (протокол 2026-07-28), наш SDK-сервер його не знає →
-  // клієнт сам відкочується на класичний initialize (2025-11-25).
+  // createMCPClient = connection + handshake. A network request has already happened here:
+  // first server/discover (protocol 2026-07-28); our SDK server doesn't know it →
+  // the client falls back to the classic initialize (2025-11-25) by itself.
   const client: MCPClient = await createMCPClient({
-    name: "ai-product-chat", // clientInfo.name — сервер бачить, хто до нього прийшов
+    name: "ai-product-chat", // clientInfo.name — the server sees who came to it
     transport: {
       type: "http",
       url: MCP_SERVER_URL,
       headers: { Authorization: `Bearer ${token}` },
-      redirect: "error", // сервер не може перенаправити наш токен на інший хост
+      redirect: "error", // the server can't redirect our token to another host
     },
-    // Ретраї лише для tools/call і лише на мережеві/5xx/429 збої — не на помилки аргументів.
+    // Retries only for tools/call and only on network/5xx/429 failures — not on argument errors.
     maxRetries: 1,
   });
 
@@ -89,8 +89,8 @@ export async function connectMcp(): Promise<McpConnection> {
   };
 
   try {
-    // tools/list → AI SDK tools. Кожен має execute(), який робить tools/call по HTTP.
-    // Це DYNAMIC tools: типи невідомі під час компіляції → у UI частини мають type "dynamic-tool".
+    // tools/list → AI SDK tools. Each has an execute() that does tools/call over HTTP.
+    // These are DYNAMIC tools: types are unknown at compile time → in the UI the parts have type "dynamic-tool".
     const all = await client.tools();
     const tools: ToolSet = {};
     const blocked: string[] = [];
@@ -112,7 +112,7 @@ export async function connectMcp(): Promise<McpConnection> {
       },
     };
   } catch (err) {
-    await close(); // не лишаємо висіти з'єднання, якщо tools/list впав
+    await close(); // don't leave the connection hanging if tools/list failed
     throw err;
   }
 }

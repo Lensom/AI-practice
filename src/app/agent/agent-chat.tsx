@@ -1,16 +1,16 @@
 "use client";
 
-// Тема 5: сторінка агента. Той самий useChat, що в Темах 3–4, але відповідь показана
-// як ТАЙМЛАЙН КРОКІВ: кожен step-start у parts = новий оберт циклу «модель → tool → результат».
-// Фінал — не текст, а tool-частина finalAnswer, яку малюємо окремою карткою.
+// Topic 5: the agent page. Same useChat as in Topics 3–4, but the answer is shown
+// as a STEP TIMELINE: every step-start in parts = a new turn of the "model → tool → result" loop.
+// The final answer is not text but the finalAnswer tool part, rendered as a separate card.
 //
-// Тема 6 (UX): useUxChat (збереження, бейджі, ліміти, відгук, редагування), Markdown у finalAnswer,
-// «розумна» прокрутка, живий регіон. Для агента особливо важлива прозорість: таймлайн —
-// це і є «показати роботу», а confidence/unresolved калібрують довіру до відповіді.
+// Topic 6 (UX): useUxChat (persistence, badges, limits, feedback, editing), Markdown in finalAnswer,
+// "smart" scrolling, live region. Transparency matters most for an agent: the timeline
+// is "showing the work", and confidence/unresolved calibrate trust in the answer.
 import Link from "next/link";
 import { APICallError, getToolName, isToolUIPart } from "ai";
 import { useState, type FormEvent, type KeyboardEvent } from "react";
-// Лише типи: серверний модуль агента (з ключем) у бандл не потрапляє.
+// Types only: the server-side agent module (with the key) doesn't end up in the bundle.
 import type { AgentStepStat, AgentUIMessage, ForceReason } from "@/lib/agent";
 import { Markdown } from "@/components/ai/markdown";
 import {
@@ -24,9 +24,9 @@ import {
 import { useStickToBottom } from "@/hooks/use-stick-to-bottom";
 import { textOf, useUxChat } from "@/hooks/use-ux-chat";
 
-const MAX_MESSAGE_CHARS = 4_000; // має збігатися з src/lib/chat.ts
-const MAX_STEPS = 6; // має збігатися з AGENT_MAX_STEPS у src/lib/agent-loop.ts
-const TOKEN_BUDGET = 8_000; // має збігатися з AGENT_TOKEN_BUDGET у src/lib/agent.ts
+const MAX_MESSAGE_CHARS = 4_000; // must match src/lib/chat.ts
+const MAX_STEPS = 6; // must match AGENT_MAX_STEPS in src/lib/agent-loop.ts
+const TOKEN_BUDGET = 8_000; // must match AGENT_TOKEN_BUDGET in src/lib/agent.ts
 
 const EXAMPLES = [
   "Порівняй погоду в Києві й Львові, скажи різницю температур у °F і котра зараз година в Нью-Йорку",
@@ -44,7 +44,7 @@ type AgentPart = AgentUIMessage["parts"][number];
 type ToolPart = Extract<AgentPart, { toolCallId: string }>;
 type FinalAnswerPart = Extract<AgentPart, { type: "tool-finalAnswer" }>;
 
-/** Текст для «Копіювати» і відгуку: відповідь агента — це finalAnswer, а не text-частини. */
+/** Text for "Copy" and feedback: the agent's answer is finalAnswer, not the text parts. */
 function agentText(message: AgentUIMessage): string {
   const final = message.parts.findLast((p): p is FinalAnswerPart => p.type === "tool-finalAnswer");
   const a = final?.input;
@@ -233,7 +233,7 @@ export default function AgentChat() {
             <Row label="Кроків">
               {stats.length} / {MAX_STEPS}
             </Row>
-            {/* stoppedBy — чому зупинився ЦИКЛ; finishReason — лише останній виклик моделі */}
+            {/* stoppedBy — why the LOOP stopped; finishReason — only the last model call */}
             <Row label="stoppedBy">{meta?.stoppedBy ?? "—"}</Row>
             <Row label="finishReason">{meta?.finishReason ?? "—"}</Row>
             <Row label="Модель">{meta?.model ?? "—"}</Row>
@@ -258,9 +258,9 @@ export default function AgentChat() {
   );
 }
 
-// ─── Таймлайн ────────────────────────────────────────────────────────────────
+// ─── Timeline ────────────────────────────────────────────────────────────────
 
-/** Розрізаємо parts по маркерах step-start: [[parts кроку 0], [parts кроку 1], ...]. */
+/** Split parts at step-start markers: [[step 0 parts], [step 1 parts], ...]. */
 function splitSteps(parts: AgentPart[]): AgentPart[][] {
   const steps: AgentPart[][] = [];
   for (const p of parts) {
@@ -318,8 +318,8 @@ function Timeline({ message, running }: { message: AgentUIMessage; running: bool
 }
 
 /**
- * finalAnswer під час input-streaming приходить ЧАСТКОВИМ об'єктом (DeepPartial):
- * answer дописується на очах, facts з'являються по одному. Стрімінг структурованої відповіді.
+ * During input-streaming finalAnswer arrives as a PARTIAL object (DeepPartial):
+ * answer is written before your eyes, facts appear one by one. Streaming a structured answer.
  */
 function AnswerCard({ part }: { part: FinalAnswerPart }) {
   const a = part.input;
@@ -404,7 +404,7 @@ function StepBars({ stats }: { stats: AgentStepStat[] }) {
   );
 }
 
-// ─── Дрібниці ────────────────────────────────────────────────────────────────
+// ─── Small helpers ───────────────────────────────────────────────────────────
 
 function describeError(e: Error): string {
   if (!APICallError.isInstance(e)) return `Агента обірвано: ${e.message}`;

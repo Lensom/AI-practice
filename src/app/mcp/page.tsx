@@ -1,4 +1,4 @@
-// Тема 7: той самий useChat-компонент, але інструменти приходять з MCP-сервера (/api/mcp).
+// Topic 7: the same useChat component, but the tools come from an MCP server (/api/mcp).
 import ChatAiSdk from "../ai-sdk/chat-ai-sdk";
 
 export default function McpPage() {

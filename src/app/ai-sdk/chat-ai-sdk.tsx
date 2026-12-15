@@ -1,20 +1,20 @@
 "use client";
 
-// Тема 3: той самий чат, але на useChat з @ai-sdk/react.
-// Порівняйте з src/app/chat.tsx: там ми самі тримали messages/pending/abortRef,
-// читали SSE і склеювали дельти. Тут це все всередині useChat.
+// Topic 3: the same chat, but built on useChat from @ai-sdk/react.
+// Compare with src/app/chat.tsx: there we kept messages/pending/abortRef ourselves,
+// read SSE and glued deltas together. Here all of that lives inside useChat.
 //
-// Тема 4: той самий компонент обслуговує і /tools — відрізняються лише `api` і заголовок.
-// Bubble тепер рендерить усі parts по порядку: текст і картки викликів інструментів.
+// Topic 4: the same component also serves /tools — only `api` and the title differ.
+// Bubble now renders all parts in order: text and tool-call cards.
 //
-// Тема 6 (UX): useChat → useUxChat. Markdown замість сирого тексту, «розумна» прокрутка,
-// дії над повідомленням (копіювати, інший варіант, 👍/👎, редагувати), бейджі «зупинено/обірвалось»,
-// збереження чату між перезавантаженнями, видимий залишок лімітів, живий регіон для читалок.
+// Topic 6 (UX): useChat → useUxChat. Markdown instead of raw text, "smart" scrolling,
+// message actions (copy, regenerate, 👍/👎, edit), "stopped/interrupted" badges,
+// chat persistence across reloads, visible remaining limits, a live region for screen readers.
 import Link from "next/link";
 import { APICallError, getToolName, isToolUIPart } from "ai";
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
-// `import type` — лише типи, серверний модуль (з ключем) у бандл не потрапляє.
-// ToolsUIMessage ⊇ AppUIMessage: ті самі metadata + типізовані tool-частини.
+// `import type` — types only, the server module (with the key) doesn't end up in the bundle.
+// ToolsUIMessage ⊇ AppUIMessage: the same metadata + typed tool parts.
 import type { ToolsUIMessage } from "@/lib/tools";
 import { Markdown } from "@/components/ai/markdown";
 import {
@@ -28,7 +28,7 @@ import {
 import { useStickToBottom } from "@/hooks/use-stick-to-bottom";
 import { textOf, useUxChat } from "@/hooks/use-ux-chat";
 
-const MAX_MESSAGE_CHARS = 4_000; // має збігатися з src/lib/chat.ts
+const MAX_MESSAGE_CHARS = 4_000; // must match src/lib/chat.ts
 
 type ServerError = { error?: string; reason?: string; retryAfterSec?: number };
 
@@ -37,7 +37,7 @@ type Props = {
   title: string;
   subtitle: string;
   emptyHint?: string;
-  /** Тема 6: приклади, що натискаються, — порожній стан підказує, що вміє чат. */
+  /** Topic 6: clickable examples — the empty state hints at what the chat can do. */
   examples?: string[];
 };
 
@@ -53,15 +53,15 @@ export default function ChatAiSdk({ api, title, subtitle, emptyHint, examples = 
     onFinish({ message, isError }) {
       const usage = message.metadata?.usage;
       if (usage?.totalTokens) setTotalTokens((t) => t + usage.totalTokens!);
-      // «Зупинено вами» / «обірвалось» тепер — бейдж біля самого повідомлення (useUxChat).
+      // "Stopped by you" / "interrupted" is now a badge next to the message itself (useUxChat).
       if (!isError && message.metadata?.finishReason === "length")
         setNotice("Відповідь обрізана: досягнуто maxOutputTokens.");
       else if (!isError && message.metadata?.finishReason === "tool-calls")
-        // Тема 4: останній крок закінчився викликом tool, а stopWhen не дав зробити наступний.
+        // Topic 4: the last step ended with a tool call, and stopWhen didn't allow another step.
         setNotice("Модель зупинено лімітом кроків (stopWhen) до фінальної відповіді.");
     },
     onError(e) {
-      // Не-2xx відповідь (наш JSON з 429/422/5xx) приходить як APICallError з тілом.
+      // A non-2xx response (our JSON with 429/422/5xx) arrives as an APICallError with a body.
       const body = serverError(e);
       if (APICallError.isInstance(e) && e.statusCode === 429) {
         setRetryUntil(Date.now() + (body?.retryAfterSec ?? 10) * 1000);
@@ -95,7 +95,7 @@ export default function ChatAiSdk({ api, title, subtitle, emptyHint, examples = 
     clearError();
     void sendMessage({ text });
     setInput("");
-    scrollToBottom(false); // своє повідомлення — завжди показуємо, навіть якщо читали вгорі
+    scrollToBottom(false); // your own message — always show it, even if you were reading further up
   }
 
   function onSubmit(e?: FormEvent) {
@@ -112,7 +112,7 @@ export default function ChatAiSdk({ api, title, subtitle, emptyHint, examples = 
 
   function reset() {
     void chat.stop();
-    setMessages([]); // порожній список → usePersistedMessages прибирає і збережене
+    setMessages([]); // empty list → usePersistedMessages clears the saved copy too
     clearError();
     setNotice(null);
   }
@@ -265,7 +265,7 @@ export default function ChatAiSdk({ api, title, subtitle, emptyHint, examples = 
             <Row label="messages">{messages.length}</Row>
             {lastAssistant && (
               <>
-                {/* Тема 4: кожен крок = окремий виклик моделі, позначений part step-start */}
+                {/* Topic 4: each step = a separate model call, marked by a step-start part */}
                 <Row label="Кроків">{lastAssistant.parts.filter((p) => p.type === "step-start").length}</Row>
                 <Row label="Tool calls">
                   {lastAssistant.parts.filter(isToolUIPart).map(getToolName).join(", ") || "—"}
@@ -308,7 +308,7 @@ export default function ChatAiSdk({ api, title, subtitle, emptyHint, examples = 
   );
 }
 
-/** Тіло нашої JSON-помилки (якщо сервер відповів не-2xx до старту стріму). */
+/** Body of our JSON error (if the server replied non-2xx before the stream started). */
 function serverError(e: Error): ServerError | null {
   if (!APICallError.isInstance(e) || !e.responseBody) return null;
   try {
@@ -320,7 +320,7 @@ function serverError(e: Error): ServerError | null {
 
 function describeError(e: Error): string {
   if (!APICallError.isInstance(e)) {
-    // Помилка ПОСЕРЕД стріму (статус був 200) — текст із onError на сервері.
+    // An error IN THE MIDDLE of the stream (status was 200) — text from onError on the server.
     return `Відповідь обірвалась: ${e.message}`;
   }
   const body = serverError(e);
@@ -355,7 +355,7 @@ function AssistantMessage({
   onFeedback: (r: "up" | "down") => void;
   onRegenerate: () => void;
 }) {
-  // Відповідь — це масив parts у порядку появи: step-start, tool-*, text, step-start, text...
+  // The answer is an array of parts in order of appearance: step-start, tool-*, text, step-start, text...
   const lastTextIndex = message.parts.findLastIndex((p) => p.type === "text");
   const blocks = message.parts.flatMap((part, i) => {
     if (part.type === "text")
@@ -365,14 +365,14 @@ function AssistantMessage({
               key={i}
               className="max-w-[80%] rounded-2xl rounded-bl-md bg-zinc-100 px-4 py-2.5 text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
             >
-              {/* Каретка — лише в останньому текстовому блоці, поки йде стрім */}
+              {/* Caret — only in the last text block, while streaming */}
               <Markdown text={part.text} streaming={streaming && i === lastTextIndex} />
             </div>,
           ]
         : [];
-    // isToolUIPart звужує тип до `tool-${name}` (getCurrentTime | calculate | getWeather).
+    // isToolUIPart narrows the type to `tool-${name}` (getCurrentTime | calculate | getWeather).
     if (isToolUIPart(part)) return [<ToolCard key={part.toolCallId} part={part} />];
-    return []; // step-start, reasoning тощо — не показуємо
+    return []; // step-start, reasoning etc. — not shown
   });
   const meta = message.metadata;
   const text = textOf(message);
@@ -395,7 +395,7 @@ function AssistantMessage({
 
 type ToolPart = Extract<ToolsUIMessage["parts"][number], { toolCallId: string }>;
 
-/** Життєвий цикл tool-частини: input-streaming → input-available → output-available | output-error. */
+/** Tool part lifecycle: input-streaming → input-available → output-available | output-error. */
 function ToolCard({ part }: { part: ToolPart }) {
   const name = getToolName(part);
   const label: Record<ToolPart["state"], string> = {

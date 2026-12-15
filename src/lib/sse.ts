@@ -1,12 +1,12 @@
-// Мінімальний протокол Server-Sent Events поверх fetch-стріму.
-// Чистий модуль без залежностей: працює і на сервері (кодування), і в браузері (парсинг).
+// A minimal Server-Sent Events protocol on top of a fetch stream.
+// A pure module with no dependencies: works both on the server (encoding) and in the browser (parsing).
 //
-// Формат однієї події:
+// Format of a single event:
 //   event: delta
-//   data: {"text":"При"}
-//   <порожній рядок>
+//   data: {"text":"Hel"}
+//   <empty line>
 
-/** Події, які /api/chat/stream шле клієнту. */
+/** Events that /api/chat/stream sends to the client. */
 export type StreamEvent =
   | { event: "delta"; data: { text: string } }
   | {
@@ -22,20 +22,20 @@ export type StreamEvent =
         };
       };
     }
-  // Помилка ПОСЕРЕД стріму: HTTP-статус уже 200, тож передаємо її всередині потоку.
+  // An error IN THE MIDDLE of the stream: the HTTP status is already 200, so we pass it inside the stream.
   | { event: "error"; data: { error: string; finishReason?: string } };
 
 export function encodeSse(e: StreamEvent): string {
-  // JSON.stringify екранує переноси рядків, тож `data:` завжди один рядок.
+  // JSON.stringify escapes line breaks, so `data:` is always a single line.
   return `event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`;
 }
 
 export type RawSseEvent = { event: string; data: string };
 
 /**
- * Розбирає накопичений буфер на завершені події.
- * Мережеві чанки не збігаються з межами подій: подія може прийти шматками,
- * тож незавершений хвіст повертаємо як `rest` — він дочекається наступного чанка.
+ * Splits the accumulated buffer into complete events.
+ * Network chunks don't align with event boundaries: an event may arrive in pieces,
+ * so the incomplete tail is returned as `rest` — it waits for the next chunk.
  */
 export function parseSse(buffer: string): {
   events: RawSseEvent[];
@@ -43,14 +43,14 @@ export function parseSse(buffer: string): {
 } {
   const normalized = buffer.replace(/\r\n/g, "\n");
   const blocks = normalized.split("\n\n");
-  const rest = blocks.pop() ?? ""; // останній блок ще не закритий порожнім рядком
+  const rest = blocks.pop() ?? ""; // the last block isn't terminated by an empty line yet
   const events: RawSseEvent[] = [];
 
   for (const block of blocks) {
-    let event = "message"; // значення за замовчуванням за специфікацією SSE
+    let event = "message"; // the default value per the SSE spec
     const data: string[] = [];
     for (const line of block.split("\n")) {
-      if (line.startsWith(":")) continue; // коментар (часто — keep-alive)
+      if (line.startsWith(":")) continue; // a comment (often a keep-alive)
       const i = line.indexOf(":");
       const field = i === -1 ? line : line.slice(0, i);
       let value = i === -1 ? "" : line.slice(i + 1);
@@ -64,9 +64,9 @@ export function parseSse(buffer: string): {
 }
 
 /**
- * Читає Response-стрім і віддає типізовані події по одній.
- * TextDecoder з { stream: true } — бо чанк може розрізати багатобайтний UTF-8 символ
- * (кожна кирилична літера — 2 байти).
+ * Reads a Response stream and yields typed events one by one.
+ * TextDecoder with { stream: true } — because a chunk may split a multi-byte UTF-8 character
+ * (every Cyrillic letter is 2 bytes).
  */
 export async function* readSseStream(
   body: ReadableStream<Uint8Array>,

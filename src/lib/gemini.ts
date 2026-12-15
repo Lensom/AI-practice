@@ -1,10 +1,10 @@
-// Серверний модуль: клієнт Gemini + перетворення помилок SDK у HTTP-відповіді.
-// Імпортуйте його лише з route handlers / server code — тут живе API-ключ.
+// Server module: the Gemini client + converting SDK errors into HTTP responses.
+// Import it only from route handlers / server code — the API key lives here.
 import { ApiError, GoogleGenAI } from "@google/genai";
 
 export const GEMINI_MODEL = process.env.GEMINI_MODEL ?? "gemini-3.5-flash";
 
-// Один клієнт на процес (у dev Next перезавантажує модулі, тому кешуємо в globalThis).
+// One client per process (in dev Next reloads modules, so we cache it in globalThis).
 const globalForGemini = globalThis as unknown as { gemini?: GoogleGenAI };
 
 export function getGemini(): GoogleGenAI {
@@ -18,12 +18,12 @@ export function getGemini(): GoogleGenAI {
 }
 
 /**
- * Перетворює будь-яку помилку виклику моделі на відповідь для клієнта.
- * Правило: клієнту — зрозумілий статус і коротке повідомлення,
- * деталі (ключі, внутрішні повідомлення Google) — лише в серверний лог.
+ * Turns any model call error into a response for the client.
+ * Rule: the client gets a clear status and a short message,
+ * details (keys, Google's internal messages) go only to the server log.
  */
 export function toErrorResponse(err: unknown): Response {
-  // Таймаут / скасування запиту (AbortSignal)
+  // Timeout / request cancellation (AbortSignal)
   if (
     err instanceof Error &&
     (err.name === "AbortError" || err.name === "TimeoutError")
@@ -34,7 +34,7 @@ export function toErrorResponse(err: unknown): Response {
   if (err instanceof ApiError) {
     console.error(`[gemini] ApiError ${err.status}:`, err.message);
 
-    // Особливість Gemini: невалідний ключ приходить як 400 (а не 401) з reason API_KEY_INVALID
+    // A Gemini quirk: an invalid key comes as 400 (not 401) with reason API_KEY_INVALID
     if (err.message.includes("API_KEY_INVALID")) {
       return Response.json(
         { error: "AI service misconfigured" },
@@ -43,25 +43,25 @@ export function toErrorResponse(err: unknown): Response {
     }
 
     switch (err.status) {
-      case 400: // некоректний запит (напр. завеликий контекст, поганий параметр)
+      case 400: // bad request (e.g. context too large, a bad parameter)
         return Response.json(
           { error: "Bad request to model" },
           { status: 400 },
         );
       case 401:
-      case 403: // проблема з ключем — це наша конфігурація, а не вина користувача
+      case 403: // a key problem is our configuration, not the user's fault
         return Response.json(
           { error: "AI service misconfigured" },
           { status: 500 },
         );
-      case 404: // неіснуюча модель
+      case 404: // nonexistent model
         return Response.json({ error: "Model not found" }, { status: 500 });
-      case 429: // rate limit / квота
+      case 429: // rate limit / quota
         return Response.json(
           { error: "Too many requests, try again later" },
           { status: 429, headers: { "Retry-After": "10" } },
         );
-      default: // 500/503 від Google — тимчасова недоступність upstream
+      default: // 500/503 from Google — temporary upstream unavailability
         return Response.json(
           { error: "AI service unavailable" },
           { status: 502 },
